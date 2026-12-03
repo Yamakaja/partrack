@@ -180,6 +180,10 @@ GROUP BY dl.part_id;
 -- name: GetUnallocatedOnOrderForParts :many
 -- Returns per-part unallocated inbound: total outstanding on order minus what active builds
 -- are still expecting from orders (quantity_needed - quantity_reserved - quantity_received).
+-- On order means placed, plus the not-yet-placed orders a per-distributor cart
+-- convert raised for builds that are still pending (see holdBuildsWhileShortfallsRemain):
+-- without them, any shortfall recompute before those orders are placed would put the
+-- converted parts back in the cart.
 SELECT
     dl.part_id,
     GREATEST(0,
@@ -198,13 +202,18 @@ JOIN distributor_listings dl ON oli.listing_id = dl.id
 JOIN orders o ON o.id = oli.order_id
 WHERE dl.part_id = ANY(@part_ids::uuid[])
   AND o.team_id = @team_id
-  AND o.status IN ('placed', 'partially_received')
+  AND (o.status IN ('placed', 'partially_received')
+       OR (o.status IN ('draft', 'exported', 'submitted')
+           AND EXISTS (SELECT 1 FROM build_orders bo JOIN builds b ON b.id = bo.build_id
+                       WHERE bo.order_id = o.id AND b.status = 'pending')))
   AND oli.quantity_received < oli.quantity_ordered
 GROUP BY dl.part_id;
 
 -- name: GetOrdersWithQtyForPart :many
 -- Returns active orders with outstanding unreceived quantity for a specific part.
 -- Used at cart conversion to find existing orders whose excess can serve new builds.
+-- Includes the not-yet-placed orders a per-distributor convert raised for pending builds,
+-- so the convert that finally advances those builds counts what was already ordered.
 SELECT o.id AS order_id,
        COALESCE(SUM(oli.quantity_ordered - oli.quantity_received), 0)::int AS outstanding_qty
 FROM order_line_items oli
@@ -212,7 +221,10 @@ JOIN distributor_listings dl ON oli.listing_id = dl.id
 JOIN orders o ON o.id = oli.order_id
 WHERE dl.part_id = @part_id
   AND o.team_id  = @team_id
-  AND o.status IN ('placed', 'partially_received')
+  AND (o.status IN ('placed', 'partially_received')
+       OR (o.status IN ('draft', 'exported', 'submitted')
+           AND EXISTS (SELECT 1 FROM build_orders bo JOIN builds b ON b.id = bo.build_id
+                       WHERE bo.order_id = o.id AND b.status = 'pending')))
   AND oli.quantity_received < oli.quantity_ordered
 GROUP BY o.id
 ORDER BY outstanding_qty DESC;

@@ -375,6 +375,7 @@ func (h *Handler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var revertedBuildIDs []pgtype.UUID
+	pendingLinked := false
 	for _, buildID := range linkedBuildIDs {
 		build, err := qtx.GetBuildForUpdate(r.Context(), dbgen.GetBuildForUpdateParams{
 			ID:     buildID,
@@ -386,6 +387,12 @@ func (h *Handler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 			return
+		}
+		// A pending build linked to this order was held by a per-distributor cart
+		// convert: the order counted toward its shortfall, so cancelling it must
+		// put that shortfall back in the cart.
+		if build.Status == "pending" {
+			pendingLinked = true
 		}
 		if build.Status != "ordered" && build.Status != "ready" {
 			continue
@@ -410,7 +417,7 @@ func (h *Handler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(revertedBuildIDs) > 0 {
+	if len(revertedBuildIDs) > 0 || pendingLinked {
 		cart, err := qtx.GetOrCreateCart(r.Context(), teamID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
@@ -435,7 +442,7 @@ func (h *Handler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 		Subject: &activity.Ref{Type: "order", ID: orderID.String(), Label: h.orderLabel(r.Context(), orderID, teamID)},
 		Summary: "Cancelled an order",
 	})
-	if len(revertedBuildIDs) > 0 {
+	if len(revertedBuildIDs) > 0 || pendingLinked {
 		for _, buildID := range revertedBuildIDs {
 			h.publishEvent(r, "build_changed", teamID.String(), map[string]string{"build_id": buildID.String()})
 		}

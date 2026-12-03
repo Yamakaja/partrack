@@ -116,7 +116,8 @@ WHERE b.status = 'pending' AND b.team_id = $1
 ORDER BY b.created_at;
 
 -- name: CreateBuildOrder :exec
-INSERT INTO build_orders (build_id, order_id) VALUES ($1, $2);
+INSERT INTO build_orders (build_id, order_id) VALUES ($1, $2)
+ON CONFLICT DO NOTHING;
 
 -- name: GetBuildOrderIDs :many
 SELECT order_id FROM build_orders WHERE build_id = $1;

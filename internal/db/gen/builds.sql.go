@@ -74,6 +74,7 @@ func (q *Queries) CountBuilds(ctx context.Context, arg CountBuildsParams) (int64
 
 const createBuildOrder = `-- name: CreateBuildOrder :exec
 INSERT INTO build_orders (build_id, order_id) VALUES ($1, $2)
+ON CONFLICT DO NOTHING
 `
 
 type CreateBuildOrderParams struct {

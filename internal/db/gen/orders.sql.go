@@ -583,7 +583,10 @@ JOIN distributor_listings dl ON oli.listing_id = dl.id
 JOIN orders o ON o.id = oli.order_id
 WHERE dl.part_id = $1
   AND o.team_id  = $2
-  AND o.status IN ('placed', 'partially_received')
+  AND (o.status IN ('placed', 'partially_received')
+       OR (o.status IN ('draft', 'exported', 'submitted')
+           AND EXISTS (SELECT 1 FROM build_orders bo JOIN builds b ON b.id = bo.build_id
+                       WHERE bo.order_id = o.id AND b.status = 'pending')))
   AND oli.quantity_received < oli.quantity_ordered
 GROUP BY o.id
 ORDER BY outstanding_qty DESC
@@ -601,6 +604,8 @@ type GetOrdersWithQtyForPartRow struct {
 
 // Returns active orders with outstanding unreceived quantity for a specific part.
 // Used at cart conversion to find existing orders whose excess can serve new builds.
+// Includes the not-yet-placed orders a per-distributor convert raised for pending builds,
+// so the convert that finally advances those builds counts what was already ordered.
 func (q *Queries) GetOrdersWithQtyForPart(ctx context.Context, arg GetOrdersWithQtyForPartParams) ([]GetOrdersWithQtyForPartRow, error) {
 	rows, err := q.db.Query(ctx, getOrdersWithQtyForPart, arg.PartID, arg.TeamID)
 	if err != nil {
@@ -662,7 +667,10 @@ JOIN distributor_listings dl ON oli.listing_id = dl.id
 JOIN orders o ON o.id = oli.order_id
 WHERE dl.part_id = ANY($2::uuid[])
   AND o.team_id = $1
-  AND o.status IN ('placed', 'partially_received')
+  AND (o.status IN ('placed', 'partially_received')
+       OR (o.status IN ('draft', 'exported', 'submitted')
+           AND EXISTS (SELECT 1 FROM build_orders bo JOIN builds b ON b.id = bo.build_id
+                       WHERE bo.order_id = o.id AND b.status = 'pending')))
   AND oli.quantity_received < oli.quantity_ordered
 GROUP BY dl.part_id
 `
@@ -679,6 +687,10 @@ type GetUnallocatedOnOrderForPartsRow struct {
 
 // Returns per-part unallocated inbound: total outstanding on order minus what active builds
 // are still expecting from orders (quantity_needed - quantity_reserved - quantity_received).
+// On order means placed, plus the not-yet-placed orders a per-distributor cart
+// convert raised for builds that are still pending (see holdBuildsWhileShortfallsRemain):
+// without them, any shortfall recompute before those orders are placed would put the
+// converted parts back in the cart.
 func (q *Queries) GetUnallocatedOnOrderForParts(ctx context.Context, arg GetUnallocatedOnOrderForPartsParams) ([]GetUnallocatedOnOrderForPartsRow, error) {
 	rows, err := q.db.Query(ctx, getUnallocatedOnOrderForParts, arg.TeamID, arg.PartIds)
 	if err != nil {

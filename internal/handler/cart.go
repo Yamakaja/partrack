@@ -827,6 +827,13 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	onlyDist, ok := parseConvertDistributors(w, r)
+	if !ok {
+		return
+	}
+	partial := len(onlyDist) > 0
+	var convertedItemIDs []pgtype.UUID
+
 	// Fetch items in the format needed by the resolver.
 	allItems, err := h.Queries.GetCartItems(r.Context(), teamID)
 	if err != nil {
@@ -863,6 +870,10 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 	}
 	effectiveItems := make([]effectiveItem, 0, len(cartItems))
 	for _, item := range cartItems {
+		if partial && !convertSelects(onlyDist, item.ListingID, item.DistributorID, resolution.ByItemID[item.ID.String()]) {
+			continue // another distributor's item: it stays in the cart
+		}
+		convertedItemIDs = append(convertedItemIDs, item.ID)
 		if item.ListingID.Valid {
 			var moq int32
 			if item.Moq != nil {
@@ -893,6 +904,11 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 				fixedOrderCost: rl.FixedOrderCost,
 			})
 		}
+	}
+	if partial && len(effectiveItems) == 0 {
+		writeError(w, http.StatusUnprocessableEntity,
+			"no cart item is sourced from the selected distributor(s)", "NOTHING_TO_CONVERT")
+		return
 	}
 
 	// Collapse items that resolved to the same listing into one line item.
@@ -984,8 +1000,15 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 		orderIDs = append(orderIDs, order.ID.String())
 	}
 
-	// Clear the cart.
-	if err := qtx.ClearCart(r.Context(), teamID); err != nil {
+	// Clear the cart — or, for a partial convert, only the items converted.
+	if partial {
+		for _, id := range convertedItemIDs {
+			if err := qtx.DeleteCartItem(r.Context(), dbgen.DeleteCartItemParams{ID: id, TeamID: teamID}); err != nil {
+				serverError(w, r, err)
+				return
+			}
+		}
+	} else if err := qtx.ClearCart(r.Context(), teamID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -995,6 +1018,12 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
+	}
+	if partial {
+		if pendingBuilds, err = holdBuildsWhileShortfallsRemain(r.Context(), qtx, teamID, pendingBuilds, orderIDs); err != nil {
+			serverError(w, r, err)
+			return
+		}
 	}
 
 	// Batch-load overrides for all pending builds to use when creating allocations.
