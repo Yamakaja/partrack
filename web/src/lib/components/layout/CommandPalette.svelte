@@ -6,6 +6,7 @@
   import { authStore } from '$lib/stores/auth.svelte.js';
   import { paletteStore } from '$lib/stores/palette.svelte.js';
   import { globalSearch, type SearchResults } from '$lib/api/search.js';
+  import { partLabel } from '$lib/utils/partLabel.js';
   import { kindIcon, orderLabel, revisionLabel, statusBadge } from '$lib/objectref/registry.js';
   import { listCategories, listPartCategories } from '$lib/api/categories.js';
   import type { Category } from '$lib/types/categories.js';
@@ -178,8 +179,8 @@
       items.push({
         type: 'part',
         id: p.id,
-        primary: p.mpn ?? '(no MPN)',
-        secondary: [p.manufacturer, p.description].filter(Boolean).join(' · '),
+        primary: partLabel(p),
+        secondary: [p.manufacturer, p.description !== partLabel(p) ? p.description : null].filter(Boolean).join(' · '),
         badge: p.lifecycle_status !== 'active' ? p.lifecycle_status : undefined,
         url: `/teams/${teamId}/parts/${p.id}`,
       });

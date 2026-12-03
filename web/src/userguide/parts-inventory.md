@@ -49,7 +49,9 @@ Parts are identified by:
 - **Description** and **short description** — the full description and a compact variant used in tight UI spaces.
 - **Category** and **package/footprint** — category is a structured classification; package is a free-form string (e.g. `0402`, `SOT-23`). partrack internally normalises the package into a canonical form used for parametric matching.
 - **Datasheet URL** and **product page URL**.
-- **Aliases** — alternative MPN strings (e.g. the same part under a different brand). Shown on the part detail page; the first three are visible inline with a "show more" expansion.
+- **Aliases** — alternative MPN strings (e.g. the same part under a different brand, or a packaging variant). Shown on the part detail page; the first three are visible inline with a "show more" expansion. Aliases come from two places: the **distributor** (refreshed every time the part is enriched — not editable) and **you** (added in **Edit Part**, kept through enrichment). When a BOM line or a scanned barcode carries an MPN that no part has, partrack falls back to an exact alias match, so a part is still found by its alternative numbers.
+
+Every part has at least an MPN or a description — a part with neither could not be found or told apart, so partrack refuses to create or save one.
 
 ### Lifecycle status
 
@@ -70,7 +72,7 @@ You can filter the Parts table by lifecycle status to find parts in each state. 
 | Action | Required role |
 |---|---|
 | Create a team-scoped part | member |
-| Edit any part (description, category, package, datasheet, lifecycle status) | member (for team parts or parts visible to your team) |
+| Edit a part (MPN, manufacturer, descriptions, category, package, datasheet, lifecycle, aliases, parameters) | member — of the owning team for a team part; of your current team for a shared global part |
 | Create a global part | instance admin only |
 
 When you click **Add Part**, a dialog opens that first tries to resolve the part via distributor APIs. This dialog is described in [Adding a part](#adding-a-part) below.
@@ -90,7 +92,7 @@ Click any row in the Parts table to open the part detail page. It shows:
 - **History** — the full stock-adjustment ledger (when tracked).
 
 The topbar provides buttons to:
-- **Edit Part** — change description, category, package, datasheet URL, and lifecycle status.
+- **Edit Part** — correct the part's identity and catalog data (member and above; viewers see a read-only page). See [Editing a part](#editing-a-part).
 - **QR Code** — generate a scannable QR code encoding the MPN and manufacturer for use with the mobile scanner.
 - **Add to Cart** — add the part to the team cart (purchaser or admin only).
 - **Edit Settings** — update storage location, minimum stock, and reorder quantity.
@@ -107,6 +109,16 @@ The **Usage** section answers "what depends on this part?" before you mark it ob
 - **Checkouts** — general checkouts that withdrew the part: when, by whom, why, and how many. Click a date to open the Checkouts page.
 - **Cart & lists** — how many are waiting in the team cart (and on which listing), and which lists contain the part — your own, plus lists teammates have shared with the team (marked with the owner's name) — with the quantity and whether it is checked off. Click a list to open it in the list panel. Other members' private lists never appear here.
 
+### Editing a part
+
+**Edit Part** lets you change the MPN, manufacturer, short description, description, category, package, datasheet URL, lifecycle status and your own aliases. Clearing a field removes the value; the only rule is that the part must keep an MPN or a description.
+
+- **Global parts are shared.** Any member of any team may correct a global part — the edit applies for everyone. That is safe because every edit is recorded: the **Edit history** link on the part page lists each change (old → new), who made it and from which team, and every team that can see the part can read it. Parameter additions and removals appear there too.
+- **Your edits stick.** A field you edit by hand is never overwritten by a later distributor refresh; the fields you have not touched keep updating.
+- **Renaming (changing the MPN).** When you change the MPN, the dialog offers *Keep `OLD` as an alias so BOMs and scans with the old number still match*. It is off by default because a rename usually corrects a wrong MPN — tick it when the old number is still a valid name for the part. Printed part QR labels encode the MPN and manufacturer, so reprint them after a rename.
+- **Collisions.** If another part already has the new MPN and manufacturer, the save is refused and the dialog links to that part — partrack does not merge parts.
+- **Manufacturer names** are normalised to their canonical spelling (e.g. `TI` → `Texas Instruments`) the same way imports do.
+
 ---
 
 ## Adding a part
@@ -121,7 +133,7 @@ Click **Add Part** on the Parts page. The dialog walks through a resolution flow
    - **Known part — adjust stock** — the part is already tracked. Adjust the quantity in the review step.
 4. **Done** — confirmation screen; you can dismiss or start another import.
 
-If resolution fails entirely (unrecognised identifiers, distributor errors), the dialog falls back to a **manual entry** form where you can enter scope, MPN, manufacturer, description, and initial stock without any distributor lookup.
+If resolution fails entirely (unrecognised identifiers, distributor errors), the dialog falls back to a **manual entry** form where you can enter scope, MPN, manufacturer, description, and initial stock without any distributor lookup. Enter at least an MPN or a description.
 
 Duplicate detection: if you enter an MPN + manufacturer combination that already exists in the catalog, the API returns the existing part record with a conflict notice rather than creating a duplicate.
 
@@ -133,11 +145,13 @@ Required role: **member** or above.
 
 partrack supports **generic parts** — parts identified by a parametric specification rather than a specific MPN (for example, a "10 nF 50 V X7R 0603 capacitor" that any compatible manufacturer can satisfy).
 
-Generic parts appear in the Parts table alongside specific parts. They have no MPN from a manufacturer; instead, they have a synthesized MPN and description generated from their category, package, and parameter values (e.g. `CAP-0603-10N`). They are always team-scoped.
+Generic parts appear in the Parts table alongside specific parts. They have no MPN from a manufacturer. In a category with a generic code (resistors, capacitors, inductors) they get a synthesized MPN, manufacturer `Generic` and a description built from the value, package and parameters — e.g. `GEN-CAP-10N-0603` / `10 nF 0603 Capacitor`, or `GEN-RES-10K-0402-1%` / `10 kΩ ±1% 0402 Resistor`. In any other category they get no MPN but are still named by a description built the same way (e.g. `16 MHz HC49 Crystal`). They are always team-scoped.
+
+If you change a generic part's parameters, use **Edit Part → Regenerate name from parameters** to rebuild its MPN and description to match.
 
 **Creating generic parts:**
 
-- **Batch Generics** button on the Parts page — opens a dialog that creates a whole set of generic parts in one go: you pick a category (must have a generic code configured), a package, a value set (either an E-series range such as E24 from 100 Ω to 100 kΩ, or an explicit list), and optional fixed secondary parameters (tolerance, voltage rating, dielectric, etc.). A dry-run preview shows exactly which parts will be created and which already exist before you commit.
+- **Batch Generics** button on the Parts page — opens a dialog that creates a whole set of generic parts in one go: you pick a category (must have a generic code configured — a value sweep only makes sense for resistors, capacitors and inductors), a package, a value set (either an E-series range such as E24 from 100 Ω to 100 kΩ, or an explicit list), and optional fixed secondary parameters (tolerance, voltage rating, dielectric, etc.). A dry-run preview shows exactly which parts will be created and which already exist before you commit.
 - Individual generic parts can also be created via BOM import when a BOM line matches a parametric specification. See [projects-bom.md](projects-bom.md) for how generic BOM lines are interpreted.
 
 Generic part creation is idempotent: the same category + package + parameter signature always resolves to the same existing generic part rather than creating a duplicate.
@@ -161,7 +175,7 @@ The **Parameters** tab on the part detail page has two sub-tabs: one for user-sp
 
 ### Preferred parameter source
 
-When two distributors disagree on a value, you can designate one as the **preferred parameter source** (set via the "Edit Part" dialog's lifecycle/source section or via the `PATCH /parts/{id}` API). When a preferred source is set, only that distributor's values are used when the system needs a single authoritative value (e.g. for parameter-based filtering). When no preferred source is set, all distributor values are visible but conflicts may be ambiguous.
+When two distributors disagree on a value, you can designate one as the **preferred parameter source** (set via the `PATCH /parts/{id}` API, field `preferred_parameter_source_id`). When a preferred source is set, only that distributor's values are used when the system needs a single authoritative value (e.g. for parameter-based filtering). When no preferred source is set, all distributor values are visible but conflicts may be ambiguous.
 
 User-specified values always win regardless of this setting.
 

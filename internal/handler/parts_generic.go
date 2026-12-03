@@ -9,10 +9,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Yamakaja/partrack/internal/activity"
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/genericpart"
 	"github.com/Yamakaja/partrack/internal/genspec"
 	"github.com/Yamakaja/partrack/internal/middleware"
+	"github.com/Yamakaja/partrack/internal/objectref"
 	"github.com/Yamakaja/partrack/internal/paramparse"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -104,13 +106,20 @@ func (h *Handler) CreateGenericPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Synthesize a human MPN + description from the category's generic config so the
-	// part is identifiable everywhere (lists, BOM, search). Categories without a
-	// generic_code yield no identity and the part is created bare, as before.
-	var mpnPtr, descPtr, mfrPtr *string
-	if cat, err := h.Queries.GetCategory(r.Context(), req.CategoryID); err == nil {
-		mpnPtr, descPtr, mfrPtr = synthesizeGenericIdentity(cat, canonical, resolved)
+	// Synthesize a human identity from the category's generic config so the part is
+	// identifiable everywhere (lists, BOM, search). Categories with a generic_code
+	// get a GEN-… MPN; the rest get a fallback description (MPN stays NULL), so a
+	// generic is never unnamed.
+	cat, err := h.Queries.GetCategory(r.Context(), req.CategoryID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "category not found", "NOT_FOUND")
+			return
+		}
+		serverError(w, r, err)
+		return
 	}
+	mpnPtr, descPtr, mfrPtr := synthesizeGenericIdentity(cat, canonical, resolved)
 
 	// Create the generic part, its parameters, and a zero-qty inventory entry.
 	tx, err := h.DB.Begin(r.Context())
@@ -123,6 +132,12 @@ func (h *Handler) CreateGenericPart(w http.ResponseWriter, r *http.Request) {
 
 	partID, err := h.insertGenericPart(r.Context(), qtx, teamID, userID, req.CategoryID, req.Package, pkgPtr, resolved, mpnPtr, descPtr, mfrPtr)
 	if err != nil {
+		if isUniqueViolation(err) {
+			// Same synthesized MPN as an existing generic whose parameters differ
+			// in something the MPN doesn't encode (e.g. an unmapped raw value).
+			writeError(w, http.StatusConflict, "a generic part named "+derefStr(mpnPtr)+" already exists", "PART_EXISTS")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -132,6 +147,7 @@ func (h *Handler) CreateGenericPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.recordGenericCreated(r, teamID, partID, mpnPtr, descPtr, activity.FeedTeam)
 	h.publishEvent(r, "part_changed", teamID.String(), map[string]string{"part_id": partID.String()})
 	w.Header().Set("Location", "/api/v1/parts/"+partID.String())
 	writeJSON(w, http.StatusCreated, map[string]any{"part_id": partID.String(), "existing": false})
@@ -278,8 +294,9 @@ func (h *Handler) insertGenericPart(ctx context.Context, qtx *dbgen.Queries, tea
 
 // synthesizeGenericIdentity synthesizes the MPN / description / manufacturer for a
 // generic part from its category's generic config (generic_code + value_param +
-// primary_params). Returns all-nil when the category has no generic_code (synthesis
-// disabled) — the part is then created without a synthesized identity, as before.
+// primary_params). A category without a generic_code gets no MPN and no
+// manufacturer, but still a description built from its display name, value,
+// package and parameters (genericpart.Describe) — a generic is never unnamed.
 func synthesizeGenericIdentity(cat dbgen.GetCategoryRow, canonicalPkg string, resolved []resolvedGenericParam) (mpn, description, manufacturer *string) {
 	var order []string
 	if len(cat.PrimaryParams) > 0 {
@@ -296,8 +313,24 @@ func synthesizeGenericIdentity(cat dbgen.GetCategoryRow, canonicalPkg string, re
 	}
 	id, ok := genericpart.Synthesize(derefStr(cat.GenericCode), derefStr(cat.ValueParam), order, cat.DisplayName, canonicalPkg, params)
 	if !ok {
-		return nil, nil, nil
+		desc := genericpart.Describe(derefStr(cat.ValueParam), order, cat.DisplayName, canonicalPkg, params)
+		return nil, &desc, nil
 	}
 	mfr := "Generic"
 	return &id.MPN, &id.Description, &mfr
+}
+
+// recordGenericCreated logs part.created for a generic part. The single-create
+// path posts to the team feed; a batch posts each part to the actor's personal
+// feed so an E-series run doesn't bury the team feed under hundreds of rows.
+func (h *Handler) recordGenericCreated(r *http.Request, teamID, partID pgtype.UUID, mpn, desc *string, feed activity.Feed) {
+	label := objectref.PartLabel(mpn, nil, desc)
+	h.record(r, activity.Event{
+		TeamID:  teamID,
+		Action:  "part.created",
+		Feed:    feed,
+		Subject: &activity.Ref{Type: "part", ID: partID.String(), Label: label},
+		Values:  map[string]any{"generic": true},
+		Summary: "Created generic part " + label,
+	})
 }

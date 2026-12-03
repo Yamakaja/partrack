@@ -198,11 +198,11 @@ SELECT
 FROM parts p
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $3
 LEFT JOIN storage_locations sl ON sl.id = ie.storage_location_id
-WHERE p.mpn = $1
+WHERE (p.mpn = $1 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias = $1))
   AND p.manufacturer ILIKE $2
   AND (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $3))
   AND p.deleted_at IS NULL
-ORDER BY p.scope DESC
+ORDER BY (p.mpn IS NOT DISTINCT FROM $1) DESC, p.scope DESC
 LIMIT 1
 `
 
@@ -227,6 +227,7 @@ type GetPartByMPNAndManufacturerWithInventoryRow struct {
 
 // Looks up a part by MPN + manufacturer (case-insensitive), preferring team-scoped.
 // Used for part-only QR codes where manufacturer disambiguates identical MPNs.
+// Like GetPartByMPNWithInventory, an exact MPN wins over an exact alias.
 func (q *Queries) GetPartByMPNAndManufacturerWithInventory(ctx context.Context, arg GetPartByMPNAndManufacturerWithInventoryParams) (GetPartByMPNAndManufacturerWithInventoryRow, error) {
 	row := q.db.QueryRow(ctx, getPartByMPNAndManufacturerWithInventory, arg.Mpn, arg.Manufacturer, arg.TeamID)
 	var i GetPartByMPNAndManufacturerWithInventoryRow
@@ -256,10 +257,10 @@ SELECT
 FROM parts p
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $2
 LEFT JOIN storage_locations sl ON sl.id = ie.storage_location_id
-WHERE p.mpn = $1
+WHERE (p.mpn = $1 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias = $1))
   AND (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $2))
   AND p.deleted_at IS NULL
-ORDER BY p.scope DESC
+ORDER BY (p.mpn IS NOT DISTINCT FROM $1) DESC, p.scope DESC
 LIMIT 1
 `
 
@@ -282,6 +283,8 @@ type GetPartByMPNWithInventoryRow struct {
 }
 
 // Looks up a part by MPN, returning part info and the team's inventory entry (if any).
+// An exact MPN wins; failing that, an exact alias (a renamed part's old MPN, or a
+// distributor packaging variant) still identifies the part.
 func (q *Queries) GetPartByMPNWithInventory(ctx context.Context, arg GetPartByMPNWithInventoryParams) (GetPartByMPNWithInventoryRow, error) {
 	row := q.db.QueryRow(ctx, getPartByMPNWithInventory, arg.Mpn, arg.TeamID)
 	var i GetPartByMPNWithInventoryRow

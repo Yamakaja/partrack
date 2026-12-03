@@ -1,6 +1,6 @@
 // Package bomresolve is the single definition of how a BOM line finds its Part.
 //
-// The tier ladder — SKU, exact MPN, prior revision, parametric match, fuzzy MPN,
+// The tier ladder — SKU, exact MPN, exact alias, prior revision, parametric match, fuzzy MPN,
 // and finally a distributor lookup — used to live inside the import job's write
 // loop, which meant the only way to learn what an import would do was to run one.
 // A preview written separately would have been a second implementation of the
@@ -20,6 +20,7 @@ package bomresolve
 
 import (
 	"context"
+	"strings"
 
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/genspec"
@@ -174,6 +175,36 @@ func Resolve(ctx context.Context, q *dbgen.Queries, scope Scope, line Line) Deci
 		}
 	}
 
+	// 2c. Exact alias, when no part has the MPN itself. A renamed part keeps its
+	// old MPN as a user alias, and distributors list packaging variants as
+	// aliases; either is an exact claim about identity, so it resolves as an MPN
+	// match (auto_mpn), not a fuzzy one. With a manufacturer, matching candidates
+	// are preferred, as in 2a.
+	if d.State == StateUnresolved && hasMPN {
+		if matched, err := q.ListPartsByAlias(ctx, dbgen.ListPartsByAliasParams{
+			Alias:  *line.Mpn,
+			TeamID: scope.TeamID,
+		}); err == nil && len(matched) > 0 {
+			if hasMfr {
+				var sameMfr []dbgen.ListPartsByAliasRow
+				for _, m := range matched {
+					if m.Manufacturer != nil && strings.EqualFold(*m.Manufacturer, *line.Manufacturer) {
+						sameMfr = append(sameMfr, m)
+					}
+				}
+				if len(sameMfr) > 0 {
+					matched = sameMfr
+				}
+			}
+			d.Candidates = candidatesFromAlias(matched)
+			if len(matched) == 1 {
+				d.PartID, d.State, d.Tier = matched[0].ID, StateAutoMPN, "mpn_alias"
+			} else {
+				d.State, d.Tier = StateAmbiguous, "mpn_alias"
+			}
+		}
+	}
+
 	// 3. Prior revision. This also runs on an ambiguous result and can settle it:
 	// a project that already chose between those candidates has answered the
 	// question, and re-asking every revision would be the friction the reuse
@@ -314,6 +345,17 @@ func candidatesFromMPN(rows []dbgen.ListPartsByMPNRow) []Candidate {
 		out[i] = Candidate{
 			ID: r.ID, Mpn: r.Mpn, Manufacturer: r.Manufacturer,
 			Package: r.Package, Description: r.Description,
+		}
+	}
+	return out
+}
+
+func candidatesFromAlias(rows []dbgen.ListPartsByAliasRow) []Candidate {
+	out := make([]Candidate, len(rows))
+	for i, r := range rows {
+		out[i] = Candidate{
+			ID: r.ID, Mpn: r.Mpn, Manufacturer: r.Manufacturer,
+			Package: r.Package, Description: r.Description, Scope: string(r.Scope),
 		}
 	}
 	return out

@@ -124,10 +124,12 @@ func TestUpdatePart(t *testing.T) {
 
 	userID := testutil.CreateUser(t, testDB, "parts-update@example.com", "pw", "Parts")
 	token := testutil.CreateSession(t, testDB, userID)
+	teamID := testutil.CreateTeam(t, testDB, userID, "member", "Update Team")
 	partID := testutil.CreatePart(t, testDB, "global", "STM32F4", nil)
 
+	// A global part is edited on behalf of a team the caller is a member of.
 	body, status := testutil.Do(t, testEnv.Server,
-		http.MethodPatch, fmt.Sprintf("/api/v1/parts/%s", partID),
+		http.MethodPatch, fmt.Sprintf("/api/v1/parts/%s?team_id=%s", partID, teamID),
 		map[string]any{"description": "ARM Cortex-M4"}, token)
 	if status != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %v", status, body)

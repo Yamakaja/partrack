@@ -276,8 +276,15 @@ type PartDetail struct {
 	EnrichedAt                 *string `json:"enriched_at"`
 	PreferredParameterSourceID *string `json:"preferred_parameter_source_id"`
 	CreatedAt                  string  `json:"created_at"`
+	// UserEditedFields names the identity fields pinned by a manual edit
+	// (mpn, manufacturer, description, …); enrichment never overwrites them.
+	UserEditedFields []string `json:"user_edited_fields"`
 
+	// Aliases is every alternative part number; UserAliases is the subset a
+	// user added (editable). The rest come from the distributor and are
+	// replaced on each enrichment.
 	Aliases              []string             `json:"aliases"`
+	UserAliases          []string             `json:"user_aliases"`
 	InventoryEntryID     *string              `json:"inventory_entry_id"`
 	QuantityOnHand       *int32               `json:"quantity_on_hand"`
 	MinimumStockQuantity *int32               `json:"minimum_stock_quantity"`
@@ -287,6 +294,27 @@ type PartDetail struct {
 
 	Parameters PartParameters `json:"parameters"`
 	Listings   []Listing      `json:"listings"`
+}
+
+// PartEditEvent is one entry of a part's edit history (GET /parts/{partId}/history):
+// a part-edit activity row, from whichever team made the edit. Diff maps a field
+// to its [old, new] values; Values carries action-specific detail (e.g. the
+// parameter name and value for a parameter edit).
+type PartEditEvent struct {
+	ID         string            `json:"id"`
+	Action     string            `json:"action"`
+	ActorLabel *string           `json:"actor_label"`
+	TeamID     *string           `json:"team_id"`
+	TeamName   *string           `json:"team_name"`
+	Summary    *string           `json:"summary"`
+	Diff       map[string][2]any `json:"diff"`
+	Values     map[string]any    `json:"values"`
+	CreatedAt  string            `json:"created_at"`
+}
+
+// PartHistory is GET /parts/{partId}/history, newest first.
+type PartHistory struct {
+	Items []PartEditEvent `json:"items"`
 }
 
 // PartAllocation is one active build reservation against a part.

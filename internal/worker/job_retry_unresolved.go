@@ -128,8 +128,8 @@ func (q *Queue) handleRetryUnresolved(job Job) {
 		if !listingID.Valid {
 			enrichResult, enrichErr := client.EnrichPart(ctx, item.SKU, json.RawMessage(cfg.ApiCredentials))
 			if enrichErr == nil && enrichResult != nil {
-				mpn := item.MPN
-				if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, order.DistributorID, enrichResult, &mpn, nil, q.mfr); err == nil && pid.Valid {
+				mpn := strOrNil(item.MPN)
+				if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, order.DistributorID, enrichResult, mpn, nil, q.mfr); err == nil && pid.Valid {
 					if row, err := queries.GetListingBySKUAndDistributorID(ctx, dbgen.GetListingBySKUAndDistributorIDParams{
 						Sku:           item.SKU,
 						DistributorID: order.DistributorID,

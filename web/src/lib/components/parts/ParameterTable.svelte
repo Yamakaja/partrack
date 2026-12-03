@@ -14,12 +14,15 @@
     preferredSourceId,
     listings,
     onchange,
+    canEdit = true,
   }: {
     partId: string;
     teamId: string;
     parameters: { user_specified: Parameter[]; distributor_sourced: Parameter[] };
     preferredSourceId?: string | null;
     listings?: Listing[];
+    /** False for viewers: hides every add/edit/delete control (read-only table). */
+    canEdit?: boolean;
     onchange?: () => void;
   } = $props();
 
@@ -236,11 +239,11 @@
     {#if combined.length === 0}
       <p class="py-6 text-center text-sm text-muted-foreground">No parameters</p>
     {:else}
-      {@render specList(combined, true, true)}
+      {@render specList(combined, canEdit, true)}
     {/if}
     {#if addingParam && addingFrom === 'combined'}
       {@render addForm()}
-    {:else}
+    {:else if canEdit}
       <div class="mt-2">
         <Button variant="outline" size="sm" onclick={() => startAdd('combined')}>
           <Plus class="mr-1 h-3.5 w-3.5" /> Add parameter
@@ -262,10 +265,12 @@
             <div class="group flex items-center gap-2 break-inside-avoid border-b border-border/40 py-1">
               <span class="w-2/5 shrink-0 truncate font-mono text-xs text-muted-foreground" title={param.name}>{param.name}</span>
               <span class="min-w-0 flex-1 font-medium">{param.unit ? `${param.value} ${param.unit}` : param.value}</span>
-              <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-                <button type="button" title="Edit" onclick={() => startInlineEdit(param, false)} class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><Pencil class="h-3.5 w-3.5" /></button>
-                <button type="button" title="Delete" onclick={() => removeParam(param.id)} class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"><Trash2 class="h-3.5 w-3.5" /></button>
-              </div>
+              {#if canEdit}
+                <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                  <button type="button" title="Edit" onclick={() => startInlineEdit(param, false)} class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><Pencil class="h-3.5 w-3.5" /></button>
+                  <button type="button" title="Delete" onclick={() => removeParam(param.id)} class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"><Trash2 class="h-3.5 w-3.5" /></button>
+                </div>
+              {/if}
             </div>
           {/if}
         {/each}
@@ -273,7 +278,7 @@
     {/if}
     {#if addingParam && addingFrom === 'user'}
       {@render addForm()}
-    {:else}
+    {:else if canEdit}
       <div class="mt-2">
         <Button variant="outline" size="sm" onclick={() => startAdd('user')}>
           <Plus class="mr-1 h-3.5 w-3.5" /> Add parameter

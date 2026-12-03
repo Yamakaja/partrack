@@ -53,7 +53,7 @@ The table below maps concrete actions to the minimum role required. Actions not 
 | **Use scan sessions (mobile scanning)** | Member |
 | **Use bulk-scan and kitting** | Member |
 | **Use the phone's Filter mode (read-only check of a pile against a list, build or order)** | Viewer |
-| **Edit user parameters on a part (your team's, or a shared global part on behalf of your team)** | Member |
+| **Edit a part — its identity fields, aliases and user parameters (your team's, or a shared global part on behalf of your team; every edit is logged in the part's edit history)** | Member |
 | **Add parts to the catalog (global / shared scope)** | Instance admin only |
 | **Delete a part** | Instance admin only |
 | **Add to, edit, refresh, or clear the shopping cart** | Purchaser |

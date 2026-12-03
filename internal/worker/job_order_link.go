@@ -175,8 +175,8 @@ func (q *Queue) handleOrderLink(job Job) {
 			if !listingID.Valid {
 				enrichResult, enrichErr := client.EnrichPart(ctx, dkItem.SKU, json.RawMessage(cfg.ApiCredentials))
 				if enrichErr == nil && enrichResult != nil {
-					mpn := dkItem.MPN
-					if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, distributorID, enrichResult, &mpn, nil, q.mfr); err == nil && pid.Valid {
+					mpn := strOrNil(dkItem.MPN)
+					if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, distributorID, enrichResult, mpn, nil, q.mfr); err == nil && pid.Valid {
 						if row, err := queries.GetListingBySKUAndDistributorID(ctx, dbgen.GetListingBySKUAndDistributorIDParams{
 							Sku:           dkItem.SKU,
 							DistributorID: distributorID,

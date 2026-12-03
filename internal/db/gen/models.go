@@ -798,12 +798,14 @@ type Part struct {
 	CreatedBy                  pgtype.UUID         `json:"created_by"`
 	DeletedAt                  pgtype.Timestamptz  `json:"deleted_at"`
 	CanonicalPackage           *string             `json:"canonical_package"`
+	UserEditedFields           []string            `json:"user_edited_fields"`
 }
 
 type PartAlias struct {
 	ID     pgtype.UUID `json:"id"`
 	PartID pgtype.UUID `json:"part_id"`
 	Alias  string      `json:"alias"`
+	Source string      `json:"source"`
 }
 
 type PartCollection struct {

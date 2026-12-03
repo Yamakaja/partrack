@@ -24,7 +24,7 @@ func (h *Handler) partLabel(ctx context.Context, partID pgtype.UUID) string {
 	if err != nil {
 		return ""
 	}
-	return objectref.PartLabel(row.Mpn, row.ShortDescription)
+	return objectref.PartLabel(row.Mpn, row.ShortDescription, row.Description)
 }
 
 func (h *Handler) orderLabel(ctx context.Context, orderID, teamID pgtype.UUID) string {

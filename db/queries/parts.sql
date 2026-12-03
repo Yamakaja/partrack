@@ -179,7 +179,7 @@ WHERE id = ANY(sqlc.arg('ids')::uuid[]);
 -- Batch resolution for note `:part{#uuid}` chips: returns the display fields for
 -- each referenced part, scoped to parts the team can see (global or its own) so
 -- a note can't resolve another team's private parts.
-SELECT id, mpn, manufacturer, short_description, lifecycle_status
+SELECT id, mpn, manufacturer, short_description, description, lifecycle_status
 FROM parts
 WHERE id = ANY(sqlc.arg('ids')::uuid[])
   AND (scope = 'global' OR (scope = 'team' AND team_id = sqlc.arg('team_id')));
@@ -190,7 +190,7 @@ SELECT
     p.id, p.scope, p.team_id, p.mpn, p.manufacturer, p.description,
     p.category, p.category_id, p.category_source, p.package, p.datasheet_url, p.lifecycle_status,
     p.enrichment_source_id, p.enriched_at, p.preferred_parameter_source_id, p.created_at,
-    p.short_description, p.product_url, p.image_url,
+    p.short_description, p.product_url, p.image_url, p.user_edited_fields,
     c.display_name         AS category_name,
     c.parent_id            AS category_parent_id,
     ie.id                  AS inventory_entry_id,
@@ -221,23 +221,46 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, sqlc.narg('category_id'),
         sqlc.narg('canonical_package'), sqlc.narg('created_by'))
 RETURNING *;
 
+-- name: GetPartForUpdate :one
+-- Row-locks a part for the duration of an edit transaction so two concurrent
+-- edits cannot interleave their read-modify-write of the identity fields.
+SELECT * FROM parts WHERE id = $1 FOR UPDATE;
+
 -- name: UpdatePart :one
+-- Writes the complete editable state of a part. The handler merges the request
+-- onto the locked current row (GetPartForUpdate) and passes every field, so a
+-- NULL here means "clear", not "keep" — that is what lets an edit remove a wrong
+-- datasheet or manufacturer. user_edited_fields records which fields the user
+-- has touched so SetPartEnriched leaves them alone.
 UPDATE parts
-SET description                   = COALESCE(sqlc.narg('description'), description),
-    category                      = COALESCE(sqlc.narg('category'), category),
-    category_id                   = COALESCE(sqlc.narg('category_id'), category_id),
-    category_source               = CASE
-                                        WHEN sqlc.narg('category_id')::int IS NOT NULL THEN 'user'
-                                        ELSE category_source
-                                    END,
-    package                       = COALESCE(sqlc.narg('package'), package),
-    canonical_package             = COALESCE(sqlc.narg('canonical_package'), canonical_package),
-    datasheet_url                 = COALESCE(sqlc.narg('datasheet_url'), datasheet_url),
-    lifecycle_status              = COALESCE(sqlc.narg('lifecycle_status'), lifecycle_status),
-    preferred_parameter_source_id = COALESCE(sqlc.narg('preferred_parameter_source_id'),
-                                             preferred_parameter_source_id)
+SET mpn                           = sqlc.narg('mpn'),
+    manufacturer                  = sqlc.narg('manufacturer'),
+    short_description             = sqlc.narg('short_description'),
+    description                   = sqlc.narg('description'),
+    category                      = sqlc.narg('category'),
+    category_id                   = sqlc.narg('category_id'),
+    category_source               = sqlc.arg('category_source'),
+    package                       = sqlc.narg('package'),
+    canonical_package             = sqlc.narg('canonical_package'),
+    datasheet_url                 = sqlc.narg('datasheet_url'),
+    lifecycle_status              = sqlc.arg('lifecycle_status'),
+    preferred_parameter_source_id = sqlc.narg('preferred_parameter_source_id'),
+    user_edited_fields            = sqlc.arg('user_edited_fields')::text[]
 WHERE id = sqlc.arg('id')
 RETURNING *;
+
+-- name: FindPartIdentityClash :one
+-- The part that already holds (manufacturer, mpn) in the same uniqueness scope as
+-- a part being renamed — the rows the parts_*_mpn_mfr_uniq indexes would reject.
+-- Deliberately does not filter deleted_at: the unique indexes don't either.
+SELECT id, mpn, manufacturer, description, short_description
+FROM parts
+WHERE id <> sqlc.arg('exclude_id')
+  AND mpn = sqlc.arg('mpn')
+  AND LOWER(manufacturer) = LOWER(sqlc.arg('manufacturer'))
+  AND scope = sqlc.arg('scope')
+  AND (scope = 'global' OR team_id = sqlc.narg('team_id'))
+LIMIT 1;
 
 -- name: ListParameters :many
 SELECT
@@ -297,11 +320,13 @@ INSERT INTO part_parameters (part_id, name, value, unit, source_type, parameter_
 VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8)
 RETURNING id, part_id, name, value, unit, source_type, source_distributor_id, parameter_id, numeric_value, numeric_value_max;
 
--- name: DeleteParameter :exec
+-- name: DeleteParameter :many
 -- Only deletes user-specified parameters; distributor-sourced ones are ignored.
 -- Bound to part_id so a parameter cannot be deleted via an unrelated part route.
+-- Returns the removed row (zero or one) so the edit can be logged.
 DELETE FROM part_parameters
-WHERE id = $1 AND part_id = $2 AND source_type = 'user';
+WHERE id = $1 AND part_id = $2 AND source_type = 'user'
+RETURNING name, value;
 
 -- name: ListPartParameterValuesByParameterID :many
 -- Raw values of every part parameter mapped to a canonical definition. Used to
@@ -354,18 +379,27 @@ RETURNING id;
 -- both follow the same COALESCE rule so re-enrichment keeps parametric matching working.
 -- category_id is only updated when the part's category_source is 'auto' and a non-NULL
 -- new_category_id is provided; user-assigned categories are never overwritten by enrichment.
+-- Any field named in user_edited_fields was set by hand in the part editor and is
+-- left exactly as the user wrote it (including a deliberate NULL).
 UPDATE parts
 SET enrichment_source_id = $2,
     enriched_at          = NOW(),
-    lifecycle_status     = COALESCE(sqlc.narg('lifecycle_status')::part_lifecycle_status, lifecycle_status),
-    mpn                  = COALESCE(sqlc.narg('mpn'), mpn),
-    description          = COALESCE(sqlc.narg('description'), description),
-    datasheet_url        = COALESCE(sqlc.narg('datasheet_url'), datasheet_url),
-    short_description    = COALESCE(sqlc.narg('short_description'), short_description),
+    lifecycle_status     = CASE WHEN 'lifecycle_status' = ANY(user_edited_fields) THEN lifecycle_status
+                                ELSE COALESCE(sqlc.narg('lifecycle_status')::part_lifecycle_status, lifecycle_status) END,
+    mpn                  = CASE WHEN 'mpn' = ANY(user_edited_fields) THEN mpn
+                                ELSE COALESCE(sqlc.narg('mpn'), mpn) END,
+    description          = CASE WHEN 'description' = ANY(user_edited_fields) THEN description
+                                ELSE COALESCE(sqlc.narg('description'), description) END,
+    datasheet_url        = CASE WHEN 'datasheet_url' = ANY(user_edited_fields) THEN datasheet_url
+                                ELSE COALESCE(sqlc.narg('datasheet_url'), datasheet_url) END,
+    short_description    = CASE WHEN 'short_description' = ANY(user_edited_fields) THEN short_description
+                                ELSE COALESCE(sqlc.narg('short_description'), short_description) END,
     product_url          = COALESCE(sqlc.narg('product_url'), product_url),
     image_url            = COALESCE(sqlc.narg('image_url'), image_url),
-    package              = COALESCE(sqlc.narg('package'), package),
-    canonical_package    = COALESCE(sqlc.narg('canonical_package'), canonical_package),
+    package              = CASE WHEN 'package' = ANY(user_edited_fields) THEN package
+                                ELSE COALESCE(sqlc.narg('package'), package) END,
+    canonical_package    = CASE WHEN 'package' = ANY(user_edited_fields) THEN canonical_package
+                                ELSE COALESCE(sqlc.narg('canonical_package'), canonical_package) END,
     category_id          = CASE
                                WHEN category_source = 'auto' AND sqlc.narg('new_category_id')::int IS NOT NULL
                                THEN sqlc.narg('new_category_id')::int
@@ -587,6 +621,20 @@ WHERE mpn = $1
 ORDER BY scope DESC
 LIMIT 10;
 
+-- name: ListPartsByAlias :many
+-- Parts carrying an exact alias (team-scoped before global, up to 10). The BOM
+-- resolver's rung after an exact-MPN miss: a renamed part keeps its old MPN as a
+-- user alias, and distributors list packaging variants as aliases, so a BOM that
+-- names the part by one of those still matches it exactly rather than fuzzily.
+SELECT DISTINCT p.id, p.mpn, p.manufacturer, p.description, p.category, p.package, p.lifecycle_status, p.scope
+FROM parts p
+JOIN part_aliases pa ON pa.part_id = p.id
+WHERE pa.alias = $1
+  AND (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = sqlc.narg('team_id')))
+  AND p.deleted_at IS NULL
+ORDER BY p.scope DESC
+LIMIT 10;
+
 -- name: FindPartsByMPNFuzzy :many
 -- Case-insensitive substring match on MPN or alias — the BOM import "library check"
 -- that mirrors the review pane's keyword search before resorting to a distributor
@@ -729,8 +777,11 @@ WHERE p.scope = 'team'
   AND p.team_id = sqlc.arg('team_id')
   AND (p.mpn IS NULL OR p.manufacturer = 'Generic')
   AND p.category_id = sqlc.arg('category_id')
-  AND p.canonical_package = sqlc.arg('canonical_package')
+  -- IS NOT DISTINCT FROM: a package-less generic must still find its twin (NULL =
+  -- NULL is never true, which used to create a duplicate on every request).
+  AND p.canonical_package IS NOT DISTINCT FROM sqlc.narg('canonical_package')
   AND p.lifecycle_status = 'active'
+  AND p.deleted_at IS NULL
 ORDER BY p.id;
 
 -- name: ListCategoryPackages :many

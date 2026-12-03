@@ -3,6 +3,7 @@
   import type { LifecycleStatus } from '$lib/types/parts.js';
   import FlagBadge from '$lib/components/notes/FlagBadge.svelte';
   import ObjectRef from '$lib/components/objectref/ObjectRef.svelte';
+  import { partLabel } from '$lib/utils/partLabel.js';
 
   // Inline reference to a partrack Part — the part-shaped preset of ObjectRef.
   // The shell (hover card, lazy mount, scroll-close, linking) is shared; this
@@ -38,15 +39,16 @@
 
   // A part with no MPN is generic: it is named by description rather than by a
   // manufacturer code, so it reads as a name (sans, italic) rather than a code.
-  const generic = $derived(mpn == null);
+  // The naming rule itself is shared (partLabel): blank counts as absent.
+  const generic = $derived(!mpn?.trim());
 </script>
 
 <ObjectRef
   kind="part"
   id={partId}
   {teamId}
-  label={mpn ?? null}
-  fallback={generic ? (fallback ?? 'generic part') : null}
+  label={generic ? null : (mpn ?? null)}
+  fallback={generic ? partLabel({ description: fallback }) : null}
   status={lifecycle}
   mono={!generic}
   {link}

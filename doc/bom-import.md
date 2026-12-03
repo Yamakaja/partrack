@@ -412,8 +412,16 @@ Existing behaviour, conservative and automatic where clear-cut:
    import the listing via the distributor API if absent and the team has an
    enabled config. Exactly-one → resolve; otherwise ambiguous → review.
 2. **By MPN (+ manufacturer)** — exact match in `parts` (team + global scope);
-   single candidate → resolve; multiple → ambiguous; none → optional distributor
-   `EnrichPart`/search to import. (See §10 for the per-tier state.)
+   single candidate → resolve; multiple → ambiguous; none → the alias rung.
+3. **By exact alias** (tier `mpn_alias`) — only when no part *has* the MPN: a part
+   carrying the BOM's MPN as an exact `part_aliases` entry. That covers a renamed
+   part whose old MPN was kept as a user alias, and the packaging variants
+   distributors list as aliases. An alias is an exact claim about identity, so a
+   single hit resolves as `auto_mpn` (not the flagged fuzzy state); with a
+   manufacturer on the line, candidates of that manufacturer are preferred.
+   Multiple → ambiguous; none → prior revision, parametric, the fuzzy library
+   check, and finally the distributor `EnrichPart`/search import. (See §10 for the
+   per-tier state.)
 
 ### 7.2 Parametric route — match-only (never auto-create)
 
@@ -446,7 +454,12 @@ parametric matches first, so the user **links instead of duplicating**.
 A generic Part is an ordinary `parts` row — no new entity, no `kind`
 discriminator:
 
-- `scope = 'team'`, `team_id` set, `mpn = NULL`, `manufacturer = NULL`.
+- `scope = 'team'`, `team_id` set. Identity: a category with a `generic_code`
+  synthesizes `manufacturer = 'Generic'`, an MPN like `GEN-RES-10K-0402-1%` and a
+  description; any other category gets `mpn = NULL`, `manufacturer = NULL` and a
+  fallback description built the same way (`16 MHz HC49 Crystal`) — a generic is
+  never unnamed. *Regenerate name from parameters* on the part page re-runs this
+  after its parameters change.
 - `category_id`, `package`, and **`canonical_package`** (§5.2.1) from the
   interpretation.
 - A user-sourced `part_parameters` row per extracted constraint, written through
@@ -661,7 +674,7 @@ recorded separately (§9.1).
 | `resolution_state` | `resolved_part_id` | Meaning |
 |---|---|---|
 | `auto_sku` | set | Satisfied via exact `(distributor, sku)` listing lookup. |
-| `auto_mpn` | set | Satisfied via a single `parts` MPN match. |
+| `auto_mpn` | set | Satisfied via a single `parts` MPN match — or, after an exact-MPN miss, a single exact **alias** match (tier `mpn_alias`). |
 | `auto_generic` | set | **(new)** Parametric route auto-resolved to a single **existing** catalog match. Satisfaction never *creates* — unmatched parametric rows stay unresolved (`null`) with a *Create generic* action; a user-created generic resolves as `manual`. |
 | `ambiguous` | null | Multiple candidates (MPN or parametric); awaiting user pick. |
 | `manual` | set | User explicitly linked/picked the Part in review. |

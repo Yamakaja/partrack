@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Yamakaja/partrack/internal/activity"
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/eseries"
 	"github.com/Yamakaja/partrack/internal/genspec"
@@ -219,6 +220,17 @@ func (h *Handler) BatchCreateGenericParts(w http.ResponseWriter, r *http.Request
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
+	}
+
+	for _, it := range items {
+		if it.Existing {
+			continue
+		}
+		var pid pgtype.UUID
+		if pid.Scan(it.PartID) == nil {
+			mpn, desc := strPtrOrNil(it.MPN), strPtrOrNil(it.Description)
+			h.recordGenericCreated(r, teamID, pid, mpn, desc, activity.FeedPersonal)
+		}
 	}
 
 	if created > 0 {

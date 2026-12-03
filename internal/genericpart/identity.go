@@ -42,17 +42,39 @@ func Synthesize(code, valueParam string, paramOrder []string, displayName, canon
 	if code == "" {
 		return Identity{}, false
 	}
+	tokens, desc := compose(valueParam, paramOrder, displayName, canonicalPkg, params)
+	return Identity{
+		MPN:         strings.Join(append([]string{"GEN", code}, tokens...), "-"),
+		Description: desc,
+	}, true
+}
 
+// Describe builds the description alone, for any category — including those
+// without a generic_code, which get no synthesized MPN but must still be named
+// (a part with neither MPN nor description is unidentifiable in every list).
+// Same shape as Synthesize's description: value, secondaries, package, noun.
+// Never empty: with nothing to go on it reads "Generic part".
+func Describe(valueParam string, paramOrder []string, displayName, canonicalPkg string, params []Param) string {
+	_, desc := compose(valueParam, paramOrder, displayName, canonicalPkg, params)
+	if desc == "" {
+		return "Generic part"
+	}
+	return desc
+}
+
+// compose walks the parameters once and returns the MPN tokens that follow the
+// GEN-<code> prefix, and the description.
+func compose(valueParam string, paramOrder []string, displayName, canonicalPkg string, params []Param) ([]string, string) {
 	bySlug := make(map[string]Param, len(params))
 	for _, p := range params {
 		bySlug[p.Slug] = p
 	}
 
-	mpnParts := []string{"GEN", code}
+	var mpnParts []string
 	var descParts []string
 
 	// Primary magnitude.
-	if vp, ok := bySlug[valueParam]; ok && vp.Numeric != nil {
+	if vp, ok := bySlug[valueParam]; ok && valueParam != "" && vp.Numeric != nil {
 		mpnParts = append(mpnParts, paramparse.FormatRKM(*vp.Numeric, vp.UnitSymbol))
 		descParts = append(descParts, paramparse.FormatEngineering(*vp.Numeric, vp.UnitSymbol))
 	}
@@ -101,10 +123,7 @@ func Synthesize(code, valueParam string, paramOrder []string, displayName, canon
 		descParts = append(descParts, noun)
 	}
 
-	return Identity{
-		MPN:         strings.Join(mpnParts, "-"),
-		Description: strings.TrimSpace(strings.Join(descParts, " ")),
-	}, true
+	return mpnParts, strings.TrimSpace(strings.Join(descParts, " "))
 }
 
 func secondaryMPN(p Param) string {

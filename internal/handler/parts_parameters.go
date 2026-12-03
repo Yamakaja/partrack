@@ -89,7 +89,8 @@ func (h *Handler) CreateParameter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := h.requirePartManualEdit(w, r, partID); !ok {
+	part, actingTeam, ok := h.requirePartEdit(w, r, partID)
+	if !ok {
 		return
 	}
 
@@ -143,6 +144,7 @@ func (h *Handler) CreateParameter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
+	h.recordPartParamEdit(r, part, actingTeam, actionPartParameterSet, param.Name, param.Value)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":                param.ID.String(),
 		"name":              param.Name,
@@ -167,16 +169,21 @@ func (h *Handler) DeleteParameter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid parameter ID", "BAD_REQUEST")
 		return
 	}
-	if _, ok := h.requirePartManualEdit(w, r, partID); !ok {
+	part, actingTeam, ok := h.requirePartEdit(w, r, partID)
+	if !ok {
 		return
 	}
 
-	if err := h.Queries.DeleteParameter(r.Context(), dbgen.DeleteParameterParams{
+	removed, err := h.Queries.DeleteParameter(r.Context(), dbgen.DeleteParameterParams{
 		ID:     paramID,
 		PartID: partID,
-	}); err != nil {
+	})
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
+	}
+	for _, p := range removed {
+		h.recordPartParamEdit(r, part, actingTeam, actionPartParameterRemoved, p.Name, p.Value)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

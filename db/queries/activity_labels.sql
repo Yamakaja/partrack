@@ -3,7 +3,7 @@
 -- write path pays for one indexed read rather than a wide join it won't use.
 
 -- name: GetPartLabelFields :one
-SELECT mpn, short_description
+SELECT mpn, short_description, description
 FROM parts
 WHERE id = $1;
 

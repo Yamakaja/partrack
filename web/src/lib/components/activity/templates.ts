@@ -77,6 +77,10 @@ export const templates: Record<string, Template> = {
     'Kitting shortfall on {subject} for {refs.build}: {values.qty} of {values.quantity_needed} available',
   // Team feed
   'part.created': 'Created part {subject}',
+  'part.updated': ({ values }) =>
+    values.via === 'regenerate' ? 'Regenerated the name of {subject}' : 'Edited {subject} ({values.fields})',
+  'part.parameter_set': 'Set {values.name} = {values.value} on {subject}',
+  'part.parameter_removed': 'Removed parameter {values.name} from {subject}',
   'project.created': 'Created project {subject}',
   'bom.imported': 'Imported BOM {subject}: {values.total} lines, {values.resolved} resolved',
   'build.submitted': 'Submitted {subject} ({values.quantity}× boards)',
@@ -107,6 +111,9 @@ const icons: Record<string, string> = {
   'scan.kitting_confirmed': '✓',
   'scan.kitting_shortfall': '⚠',
   'part.created': '✦',
+  'part.updated': '✎',
+  'part.parameter_set': '✎',
+  'part.parameter_removed': '✎',
   'project.created': '🗂',
   'bom.imported': '📋',
   'build.submitted': '🔧',

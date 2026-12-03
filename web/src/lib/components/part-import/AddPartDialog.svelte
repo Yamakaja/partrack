@@ -471,6 +471,9 @@
             <div class="space-y-1">
               <Label for="man-desc">Description</Label>
               <Input id="man-desc" bind:value={manDescription} placeholder="Short description" />
+              {#if !manMpn.trim() && !manDescription.trim()}
+                <p class="text-xs text-muted-foreground">Give the part an MPN or a description so it can be found.</p>
+              {/if}
             </div>
             {#if manScope === 'team'}
               <div class="grid grid-cols-2 gap-4 pt-1">
@@ -532,7 +535,7 @@
 
         {:else if step === 'manual'}
           <Button variant="outline" type="button" onclick={resetForAnother}>Back</Button>
-          <Button type="button" disabled={submitting || !!duplicateFound} onclick={doManualCreate}>{submitting ? 'Creating…' : 'Create part'}</Button>
+          <Button type="button" disabled={submitting || !!duplicateFound || (!manMpn.trim() && !manDescription.trim())} onclick={doManualCreate}>{submitting ? 'Creating…' : 'Create part'}</Button>
 
         {:else if step === 'done'}
           <Button variant="outline" type="button" onclick={resetForAnother}>Commit &amp; add another</Button>

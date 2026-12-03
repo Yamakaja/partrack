@@ -49,18 +49,19 @@ func TestRevisionLabel(t *testing.T) {
 
 func TestPartLabel(t *testing.T) {
 	cases := []struct {
-		name       string
-		mpn, descr *string
-		want       string
+		name              string
+		mpn, short, descr *string
+		want              string
 	}{
-		{"mpn wins", strp("STM32F103C8T6"), strp("MCU"), "STM32F103C8T6"},
-		{"generic part falls back to description", nil, strp("0603 10nF 50V X7R"), "0603 10nF 50V X7R"},
-		{"blank mpn falls through", strp("  "), strp("MCU"), "MCU"},
-		{"nothing to show", nil, nil, ""},
+		{"mpn wins", strp("STM32F103C8T6"), strp("MCU"), strp("ARM MCU"), "STM32F103C8T6"},
+		{"short description before description", nil, strp("0603 10nF 50V X7R"), strp("long"), "0603 10nF 50V X7R"},
+		{"generic with only a description", nil, nil, strp("Red 0603 LED"), "Red 0603 LED"},
+		{"blank mpn falls through", strp("  "), strp("MCU"), nil, "MCU"},
+		{"nothing to show", nil, nil, nil, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := PartLabel(c.mpn, c.descr); got != c.want {
+			if got := PartLabel(c.mpn, c.short, c.descr); got != c.want {
 				t.Errorf("PartLabel() = %q, want %q", got, c.want)
 			}
 		})

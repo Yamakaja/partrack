@@ -146,8 +146,8 @@ func (q *Queue) handleOrderImport(job Job) {
 		if !listingID.Valid {
 			enrichResult, enrichErr := client.EnrichPart(ctx, li.SKU, json.RawMessage(cfg.ApiCredentials))
 			if enrichErr == nil && enrichResult != nil {
-				mpn := li.MPN
-				if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, distributorID, enrichResult, &mpn, nil, q.mfr); err == nil && pid.Valid {
+				mpn := strOrNil(li.MPN)
+				if pid, err := ApplyEnrichmentResult(ctx, q.db, queries, teamID, distributorID, enrichResult, mpn, nil, q.mfr); err == nil && pid.Valid {
 					if row, err := queries.GetListingBySKUAndDistributorID(ctx, dbgen.GetListingBySKUAndDistributorIDParams{
 						Sku:           li.SKU,
 						DistributorID: distributorID,

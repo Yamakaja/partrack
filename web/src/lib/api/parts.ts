@@ -1,5 +1,5 @@
 import { request, qs } from './client.js';
-import type { Part, PartSummary, Parameter, Listing, CategoryParameter } from '$lib/types/parts.js';
+import type { Part, PartSummary, Parameter, Listing, CategoryParameter, LifecycleStatus } from '$lib/types/parts.js';
 import type { PaginatedResponse } from '$lib/types/common.js';
 
 export interface ParamFilter {
@@ -140,8 +140,66 @@ export function batchCreateGenericParts(body: BatchCreateGenericBody) {
   return request<BatchGenericResult>('POST', '/api/v1/parts/generic/batch', body);
 }
 
-export function updatePart(partId: string, body: Partial<Part>) {
-  return request<Part>('PATCH', `/api/v1/parts/${partId}`, body);
+/**
+ * PATCH body for a part edit. Every field is optional; `null` (or "") clears an
+ * optional field. `user_aliases` replaces the user-added aliases (distributor
+ * aliases are read-only). A part must keep an MPN or a description.
+ */
+export interface PartEditBody {
+  mpn?: string | null;
+  manufacturer?: string | null;
+  short_description?: string | null;
+  description?: string | null;
+  category_id?: number | null;
+  package?: string | null;
+  datasheet_url?: string | null;
+  lifecycle_status?: LifecycleStatus;
+  preferred_parameter_source_id?: string | null;
+  user_aliases?: string[];
+  /** On an MPN rename, keep the old MPN as a user alias so BOMs/scans still match. */
+  keep_old_mpn_as_alias?: boolean;
+}
+
+/**
+ * Edit a part. The acting team is required for a global part (the edit is
+ * authorized and attributed through it) and ignored for a team part. A rename
+ * onto an MPN + manufacturer another part holds fails with ApiError 409
+ * `PART_EXISTS`, whose `data.existing_part` names that part.
+ */
+export function updatePart(partId: string, teamId: string, body: PartEditBody) {
+  return request<Part>('PATCH', `/api/v1/parts/${partId}?team_id=${teamId}`, body);
+}
+
+/** The part that already holds an identity, from a 409 PART_EXISTS. */
+export interface ExistingPartRef {
+  id: string;
+  mpn: string | null;
+  manufacturer: string | null;
+  description: string | null;
+  label?: string;
+}
+
+/** One entry of a part's edit history (any team). diff: field → [old, new]. */
+export interface PartEditEvent {
+  id: string;
+  action: string;
+  actor_label: string | null;
+  team_id: string | null;
+  team_name: string | null;
+  summary: string | null;
+  diff: Record<string, [unknown, unknown]> | null;
+  values: Record<string, unknown> | null;
+  created_at: string;
+}
+
+/** A part's edit history across all teams, newest first. */
+export function getPartHistory(partId: string) {
+  return request<{ items: PartEditEvent[] }>('GET', `/api/v1/parts/${partId}/history`);
+}
+
+/** Re-synthesize a generic part's name from its category, package and parameters. */
+export function regeneratePartName(partId: string, teamId: string) {
+  return request<Part>('POST', `/api/v1/parts/${partId}/regenerate-name?team_id=${teamId}`);
 }
 
 export function enrichPart(partId: string, teamId: string, body: { sku: string; distributor_id: string }) {

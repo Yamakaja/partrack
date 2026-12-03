@@ -63,7 +63,7 @@ func (q *Queries) GetOrderLabelFields(ctx context.Context, arg GetOrderLabelFiel
 
 const getPartLabelFields = `-- name: GetPartLabelFields :one
 
-SELECT mpn, short_description
+SELECT mpn, short_description, description
 FROM parts
 WHERE id = $1
 `
@@ -71,6 +71,7 @@ WHERE id = $1
 type GetPartLabelFieldsRow struct {
 	Mpn              *string `json:"mpn"`
 	ShortDescription *string `json:"short_description"`
+	Description      *string `json:"description"`
 }
 
 // Narrow lookups feeding activity-log subject labels (formatted by
@@ -79,7 +80,7 @@ type GetPartLabelFieldsRow struct {
 func (q *Queries) GetPartLabelFields(ctx context.Context, id pgtype.UUID) (GetPartLabelFieldsRow, error) {
 	row := q.db.QueryRow(ctx, getPartLabelFields, id)
 	var i GetPartLabelFieldsRow
-	err := row.Scan(&i.Mpn, &i.ShortDescription)
+	err := row.Scan(&i.Mpn, &i.ShortDescription, &i.Description)
 	return i, err
 }
 

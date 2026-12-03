@@ -11,32 +11,52 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deletePartAliases = `-- name: DeletePartAliases :exec
-DELETE FROM part_aliases WHERE part_id = $1
+const deleteDistributorPartAliases = `-- name: DeleteDistributorPartAliases :exec
+DELETE FROM part_aliases WHERE part_id = $1 AND source = 'distributor'
 `
 
-func (q *Queries) DeletePartAliases(ctx context.Context, partID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deletePartAliases, partID)
+// Enrichment refresh: only the distributor's own aliases are replaced.
+func (q *Queries) DeleteDistributorPartAliases(ctx context.Context, partID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteDistributorPartAliases, partID)
+	return err
+}
+
+const deleteUserPartAlias = `-- name: DeleteUserPartAlias :exec
+DELETE FROM part_aliases WHERE part_id = $1 AND alias = $2 AND source = 'user'
+`
+
+type DeleteUserPartAliasParams struct {
+	PartID pgtype.UUID `json:"part_id"`
+	Alias  string      `json:"alias"`
+}
+
+func (q *Queries) DeleteUserPartAlias(ctx context.Context, arg DeleteUserPartAliasParams) error {
+	_, err := q.db.Exec(ctx, deleteUserPartAlias, arg.PartID, arg.Alias)
 	return err
 }
 
 const getPartAliases = `-- name: GetPartAliases :many
-SELECT alias FROM part_aliases WHERE part_id = $1 ORDER BY alias
+SELECT alias, source FROM part_aliases WHERE part_id = $1 ORDER BY alias
 `
 
-func (q *Queries) GetPartAliases(ctx context.Context, partID pgtype.UUID) ([]string, error) {
+type GetPartAliasesRow struct {
+	Alias  string `json:"alias"`
+	Source string `json:"source"`
+}
+
+func (q *Queries) GetPartAliases(ctx context.Context, partID pgtype.UUID) ([]GetPartAliasesRow, error) {
 	rows, err := q.db.Query(ctx, getPartAliases, partID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GetPartAliasesRow
 	for rows.Next() {
-		var alias string
-		if err := rows.Scan(&alias); err != nil {
+		var i GetPartAliasesRow
+		if err := rows.Scan(&i.Alias, &i.Source); err != nil {
 			return nil, err
 		}
-		items = append(items, alias)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -46,7 +66,7 @@ func (q *Queries) GetPartAliases(ctx context.Context, partID pgtype.UUID) ([]str
 
 const insertPartAlias = `-- name: InsertPartAlias :exec
 
-INSERT INTO part_aliases (part_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING
+INSERT INTO part_aliases (part_id, alias, source) VALUES ($1, $2, 'distributor') ON CONFLICT DO NOTHING
 `
 
 type InsertPartAliasParams struct {
@@ -55,7 +75,30 @@ type InsertPartAliasParams struct {
 }
 
 // Part alias queries.
+//
+// Aliases carry a source: 'distributor' aliases are replaced wholesale on every
+// enrichment, 'user' aliases (added in the part editor, or an old MPN kept on
+// rename) survive it.
+// Distributor alias from enrichment. A same-named user alias already present is
+// left as it is (and keeps its user source).
 func (q *Queries) InsertPartAlias(ctx context.Context, arg InsertPartAliasParams) error {
 	_, err := q.db.Exec(ctx, insertPartAlias, arg.PartID, arg.Alias)
+	return err
+}
+
+const insertUserPartAlias = `-- name: InsertUserPartAlias :exec
+INSERT INTO part_aliases (part_id, alias, source) VALUES ($1, $2, 'user')
+ON CONFLICT (part_id, alias) DO UPDATE SET source = 'user'
+`
+
+type InsertUserPartAliasParams struct {
+	PartID pgtype.UUID `json:"part_id"`
+	Alias  string      `json:"alias"`
+}
+
+// User alias. Claims an existing distributor alias of the same text, so the user's
+// intent survives the next enrichment.
+func (q *Queries) InsertUserPartAlias(ctx context.Context, arg InsertUserPartAliasParams) error {
+	_, err := q.db.Exec(ctx, insertUserPartAlias, arg.PartID, arg.Alias)
 	return err
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/distributor"
@@ -277,13 +278,15 @@ func ApplyEnrichmentResult(
 	fallbackMPN, fallbackManufacturer *string,
 	mfr *mfrmatch.Resolver,
 ) (pgtype.UUID, error) {
-	mpn := strOrNil(result.MPN)
-	if mpn == nil {
-		mpn = fallbackMPN
+	// A blank fallback is no identity: "" stored as an MPN made every such part
+	// match every other in exact-MPN lookups. Absent stays NULL.
+	mpn := strOrNil(strings.TrimSpace(result.MPN))
+	if mpn == nil && fallbackMPN != nil {
+		mpn = strOrNil(strings.TrimSpace(*fallbackMPN))
 	}
-	manufacturer := strOrNil(result.Manufacturer)
-	if manufacturer == nil {
-		manufacturer = fallbackManufacturer
+	manufacturer := strOrNil(strings.TrimSpace(result.Manufacturer))
+	if manufacturer == nil && fallbackManufacturer != nil {
+		manufacturer = strOrNil(strings.TrimSpace(*fallbackManufacturer))
 	}
 	// Canonicalize the manufacturer spelling so matching and creation both key on the
 	// canonical identity rather than the distributor's variant spelling.
@@ -589,7 +592,7 @@ func persistEnrichmentResult(
 			return fmt.Errorf("set enriched: %w", err)
 		}
 
-		if err := qtx.DeletePartAliases(ctx, partID); err != nil {
+		if err := qtx.DeleteDistributorPartAliases(ctx, partID); err != nil {
 			return fmt.Errorf("delete aliases: %w", err)
 		}
 		for _, alias := range result.Aliases {

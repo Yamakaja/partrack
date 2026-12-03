@@ -13,6 +13,7 @@ import (
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/genspec"
 	"github.com/Yamakaja/partrack/internal/middleware"
+	"github.com/Yamakaja/partrack/internal/objectref"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -401,6 +402,23 @@ func (h *Handler) CreatePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Blank strings are absent, not identities ("" MPNs used to match each other).
+	for _, f := range []**string{&req.Mpn, &req.Manufacturer, &req.Description, &req.Category, &req.Package, &req.DatasheetURL} {
+		if *f != nil {
+			if s := strings.TrimSpace(**f); s != "" {
+				*f = &s
+			} else {
+				*f = nil
+			}
+		}
+	}
+	// A part must be nameable: without an MPN or a description it is an
+	// anonymous row nobody can find or tell apart.
+	if req.Mpn == nil && req.Description == nil {
+		writeError(w, http.StatusBadRequest, "a part needs an MPN or a description", "PART_IDENTITY_REQUIRED")
+		return
+	}
+
 	lifecycleStatus := dbgen.PartLifecycleStatusActive
 	if req.LifecycleStatus != "" {
 		lifecycleStatus = dbgen.PartLifecycleStatus(req.LifecycleStatus)
@@ -449,18 +467,23 @@ func (h *Handler) CreatePart(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:        createdBy,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeError(w, http.StatusConflict, "A part with this MPN and manufacturer already exists", "PART_EXISTS")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
 
 	if part.TeamID.Valid {
+		label := objectref.PartLabel(part.Mpn, part.ShortDescription, part.Description)
 		h.publishEvent(r, "part_changed", part.TeamID.String(), map[string]string{"part_id": part.ID.String()})
 		h.record(r, activity.Event{
 			TeamID:  part.TeamID,
 			Action:  "part.created",
 			Feed:    activity.FeedTeam,
-			Subject: &activity.Ref{Type: "part", ID: part.ID.String(), Label: derefStr(part.Mpn)},
-			Summary: "Created part " + derefStr(part.Mpn),
+			Subject: &activity.Ref{Type: "part", ID: part.ID.String(), Label: label},
+			Summary: "Created part " + label,
 		})
 	}
 	w.Header().Set("Location", "/api/v1/parts/"+part.ID.String())
@@ -522,6 +545,7 @@ func (h *Handler) GetPart(w http.ResponseWriter, r *http.Request) {
 			EnrichmentSourceID: row.EnrichmentSourceID, EnrichedAt: row.EnrichedAt,
 			PreferredParameterSourceID: row.PreferredParameterSourceID,
 			CreatedAt:                  row.CreatedAt,
+			UserEditedFields:           row.UserEditedFields,
 		}
 		categoryName = row.CategoryName
 		categoryParentID = row.CategoryParentID
@@ -589,8 +613,14 @@ func (h *Handler) GetPart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	aliases := make([]string, len(aliasRows))
-	copy(aliases, aliasRows)
+	aliases := make([]string, 0, len(aliasRows))
+	userAliases := []string{}
+	for _, a := range aliasRows {
+		aliases = append(aliases, a.Alias)
+		if a.Source == aliasSourceUser {
+			userAliases = append(userAliases, a.Alias)
+		}
+	}
 
 	userParams := []apitypes.UserParameter{}
 	distParams := []apitypes.DistributorParameter{}
@@ -664,7 +694,9 @@ func (h *Handler) GetPart(w http.ResponseWriter, r *http.Request) {
 		EnrichedAt:                 base.EnrichedAt,
 		PreferredParameterSourceID: base.PreferredParameterSourceID,
 		CreatedAt:                  base.CreatedAt,
+		UserEditedFields:           base.UserEditedFields,
 		Aliases:                    aliases,
+		UserAliases:                userAliases,
 		InventoryEntryID:           inventoryEntryID,
 		QuantityOnHand:             quantityOnHand,
 		MinimumStockQuantity:       minimumStockQuantity,
@@ -677,101 +709,6 @@ func (h *Handler) GetPart(w http.ResponseWriter, r *http.Request) {
 		},
 		Listings: listingItems,
 	})
-}
-
-// UpdatePart handles PATCH /api/v1/parts/{partId}
-func (h *Handler) UpdatePart(w http.ResponseWriter, r *http.Request) {
-	var partID pgtype.UUID
-	if err := partID.Scan(chi.URLParam(r, "partId")); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid part ID", "BAD_REQUEST")
-		return
-	}
-
-	// For team-scoped parts, verify the caller is a member of the owning team.
-	existing, err := h.Queries.GetPart(r.Context(), partID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "part not found", "NOT_FOUND")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if existing.Scope == dbgen.PartScopeTeam {
-		user := middleware.UserFromContext(r.Context())
-		var userID pgtype.UUID
-		if err := userID.Scan(user.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-			return
-		}
-		if _, err := h.Queries.CheckTeamMembership(r.Context(), dbgen.CheckTeamMembershipParams{
-			TeamID: existing.TeamID,
-			UserID: userID,
-		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-			return
-		}
-	}
-
-	var req struct {
-		Description                *string `json:"description"`
-		Category                   *string `json:"category"`
-		CategoryID                 *int32  `json:"category_id"`
-		Package                    *string `json:"package"`
-		DatasheetURL               *string `json:"datasheet_url"`
-		LifecycleStatus            *string `json:"lifecycle_status"`
-		PreferredParameterSourceID *string `json:"preferred_parameter_source_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
-		return
-	}
-
-	params := dbgen.UpdatePartParams{ID: partID}
-	params.Description = req.Description
-	params.Category = req.Category
-	params.CategoryID = req.CategoryID
-	params.Package = req.Package
-	params.CanonicalPackage = canonicalPackagePtr(req.Package)
-	params.DatasheetUrl = req.DatasheetURL
-	if req.LifecycleStatus != nil {
-		params.LifecycleStatus = dbgen.NullPartLifecycleStatus{
-			PartLifecycleStatus: dbgen.PartLifecycleStatus(*req.LifecycleStatus),
-			Valid:               true,
-		}
-	}
-	if req.PreferredParameterSourceID != nil {
-		if err := params.PreferredParameterSourceID.Scan(*req.PreferredParameterSourceID); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid preferred_parameter_source_id", "BAD_REQUEST")
-			return
-		}
-	}
-
-	part, err := h.Queries.UpdatePart(r.Context(), params)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "part not found", "NOT_FOUND")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	// Broadcast to the owning team (team-scoped), or to a team_id provided by the caller
-	// as a routing hint (global parts edited in a team context).
-	teamTarget := ""
-	if part.TeamID.Valid {
-		teamTarget = part.TeamID.String()
-	} else if v := r.URL.Query().Get("team_id"); v != "" {
-		teamTarget = v
-	}
-	if teamTarget != "" {
-		h.publishEvent(r, "part_changed", teamTarget, map[string]string{"part_id": part.ID.String()})
-	}
-	writeJSON(w, http.StatusOK, toPartFullResponse(part))
 }
 
 func (h *Handler) DeletePart(w http.ResponseWriter, r *http.Request) {

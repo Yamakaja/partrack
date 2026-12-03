@@ -66,13 +66,17 @@ func RevisionLabel(projectName, revisionLabel string) string {
 	return projectName + " " + revisionLabel
 }
 
-// PartLabel identifies a part by MPN, falling back to its short description for
-// generic/parametric parts that have no MPN.
-func PartLabel(mpn, shortDescription *string) string {
-	if s := strings.TrimSpace(derefStr(mpn)); s != "" {
-		return s
+// PartLabel identifies a part by MPN, falling back to its short description and
+// then its description — generic/parametric parts often have no MPN and no short
+// description, and must still read as something. Mirrors the frontend's partLabel
+// (web/src/lib/utils/partLabel.ts).
+func PartLabel(mpn, shortDescription, description *string) string {
+	for _, s := range []*string{mpn, shortDescription, description} {
+		if v := strings.TrimSpace(derefStr(s)); v != "" {
+			return v
+		}
 	}
-	return strings.TrimSpace(derefStr(shortDescription))
+	return ""
 }
 
 // shortID returns the first group of a UUID ("0f3a9c21-…" → "0f3a9c21"),

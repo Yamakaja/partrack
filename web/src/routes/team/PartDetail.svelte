@@ -1,10 +1,9 @@
 <script lang="ts">
   import { createQuery, useQueryClient } from '@tanstack/svelte-query';
-  import { getPart, updatePart, getPartAllocations, deletePart, type PartAllocation } from '$lib/api/parts.js';
+  import { getPart, getPartAllocations, deletePart, type PartAllocation } from '$lib/api/parts.js';
   import { DataTable, LocalDataSource } from '$lib/components/table/index.js';
   import type { ColumnSpec } from '$lib/components/table/index.js';
   import { listCategories } from '$lib/api/categories.js';
-  import type { LifecycleStatus } from '$lib/types/parts.js';
   import { createInventoryEntry, updateInventoryEntry } from '$lib/api/inventory.js';
   import AdjustStockDialog from '$lib/components/inventory/AdjustStockDialog.svelte';
   import { addCartItem, getCartPartQuantity } from '$lib/api/cart.js';
@@ -13,7 +12,9 @@
   import StorageLocationPicker from '$lib/components/storage/StorageLocationPicker.svelte';
   import type { StorageLocationValue } from '$lib/components/storage/StorageLocationPicker.svelte';
   import StorageLocationChip from '$lib/components/storage/StorageLocationChip.svelte';
-  import CategoryPicker from '$lib/components/CategoryPicker.svelte';
+  import EditPartDialog from '$lib/components/parts/EditPartDialog.svelte';
+  import PartEditHistory from '$lib/components/parts/PartEditHistory.svelte';
+  import { partLabel, hasMpn } from '$lib/utils/partLabel.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
   import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import { Settings2 } from 'lucide-svelte';
@@ -88,6 +89,9 @@
     activeTeamStore.current?.role === 'purchaser' || activeTeamStore.current?.role === 'admin'
   );
   let canEditNotes = $derived(hasMinRole(activeTeamStore.current?.role ?? '', 'member'));
+  // Part edits (fields, aliases, user parameters) are member+ on the active team;
+  // instance admins may always edit. Viewers get a read-only page.
+  let canEditPart = $derived(canEditNotes || !!authStore.user?.is_admin);
 
   // Add to Cart dialog
   let addToCartOpen = $state(false);
@@ -118,12 +122,6 @@
 
   // Edit part dialog
   let editPartOpen = $state(false);
-  let editDescription = $state('');
-  let editCategoryId = $state<number | null>(null);
-  let editPackage = $state('');
-  let editDatasheetUrl = $state('');
-  let editLifecycleStatus = $state<LifecycleStatus | undefined>(undefined);
-  let editPartSaving = $state(false);
 
   let partQuery = createQuery(() => ({
     queryKey: ['part', partId, teamId],
@@ -233,36 +231,14 @@
   }
 
   function openEditPart() {
-    const part = partQuery.data;
-    if (!part) return;
-    editDescription = part.description ?? '';
-    editCategoryId = part.category_id ?? null;
-    editPackage = part.package ?? '';
-    editDatasheetUrl = part.datasheet_url ?? '';
-    editLifecycleStatus = part.lifecycle_status ?? 'active';
-    editPartOpen = true;
+    if (partQuery.data) editPartOpen = true;
   }
 
-  async function handleEditPartSave(e: Event) {
-    e.preventDefault();
-    editPartSaving = true;
-    try {
-      await updatePart(partId, {
-        description: editDescription || undefined,
-        category_id: editCategoryId ?? undefined,
-        package: editPackage || undefined,
-        datasheet_url: editDatasheetUrl || undefined,
-        lifecycle_status: editLifecycleStatus || undefined,
-      });
-      editPartOpen = false;
-      qc.invalidateQueries({ queryKey: ['part', partId, teamId] });
-      qc.invalidateQueries({ queryKey: ['parts', teamId] });
-      pushToast('success', 'Part updated');
-    } catch (err: any) {
-      pushToast('error', 'Failed to update part', err.message);
-    } finally {
-      editPartSaving = false;
-    }
+  function handlePartSaved() {
+    qc.invalidateQueries({ queryKey: ['part', partId, teamId] });
+    qc.invalidateQueries({ queryKey: ['parts', teamId] });
+    qc.invalidateQueries({ queryKey: ['part-history', partId] });
+    pushToast('success', 'Part updated');
   }
 
   function handleAdjustSuccess() {
@@ -350,7 +326,7 @@
 
 <div class="flex flex-col h-full">
   <Topbar
-    title={partQuery.data?.mpn ?? 'Part Detail'}
+    title={partQuery.data ? partLabel(partQuery.data) : 'Part Detail'}
     breadcrumbs={[
       { label: 'Parts', href: `/teams/${teamId}/parts` },
     ]}
@@ -371,7 +347,9 @@
       <TopbarAction icon={ArrowLeft} onclick={() => navigate(`/teams/${teamId}/parts`)}>Back</TopbarAction>
       {#if partQuery.data}
         <TopbarAction icon={QrCode} onclick={() => (partQrOpen = true)}>QR Code</TopbarAction>
-        <TopbarAction icon={Pencil} onclick={openEditPart}>Edit Part</TopbarAction>
+        {#if canEditPart}
+          <TopbarAction icon={Pencil} onclick={openEditPart}>Edit Part</TopbarAction>
+        {/if}
       {/if}
       {#if tracked}
         <TopbarAction icon={Settings2} onclick={openEdit}>Edit Settings</TopbarAction>
@@ -405,7 +383,7 @@
       {@const part = partQuery.data}
       <div class="space-y-6">
         <!-- Overview card -->
-        <MetadataCard title={part.mpn ?? '—'} titleClass="font-mono" description={part.description ?? part.short_description ?? '—'}>
+        <MetadataCard title={partLabel(part)} titleClass={hasMpn(part) ? 'font-mono' : ''} description={(hasMpn(part) ? (part.description ?? part.short_description) : (part.short_description && part.description ? part.description : null)) ?? '—'}>
           <!-- Part metadata -->
           <div class="grid grid-cols-2 gap-x-8 gap-y-1 text-sm">
             <div><span class="text-muted-foreground">Manufacturer:</span> <span class="font-medium">{part.manufacturer ?? '—'}</span></div>
@@ -426,6 +404,7 @@
               {/if}
             </div>
           {/if}
+          <div><PartEditHistory {partId} /></div>
 
           {#snippet rightFull()}
             {#if part.image_url}
@@ -527,6 +506,7 @@
             parameters={part.parameters ?? { user_specified: [], distributor_sourced: [] }}
             preferredSourceId={part.preferred_parameter_source_id}
             listings={part.listings ?? []}
+            canEdit={canEditPart}
             onchange={() => qc.invalidateQueries({ queryKey: ['part', partId, teamId] })}
           />
         </section>
@@ -573,52 +553,15 @@
 {/if}
 
 <!-- Edit Part Dialog -->
-<Dialog.Root bind:open={editPartOpen}>
-  <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 z-50 bg-black/80" />
-    <Dialog.Content class="fixed left-1/2 top-1/2 z-50 w-full max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-lg">
-      <Dialog.Title class="text-lg font-semibold mb-4">Edit Part</Dialog.Title>
-      <form onsubmit={handleEditPartSave} class="space-y-3">
-        <div class="space-y-1">
-          <Label for="ep-desc">Description</Label>
-          <Input id="ep-desc" bind:value={editDescription} placeholder="e.g. 10kΩ 1% 0402 resistor" />
-        </div>
-        <div class="space-y-1">
-          <Label for="ep-category">Category</Label>
-          <CategoryPicker
-            value={editCategoryId}
-            categories={categoriesQuery.data ?? []}
-            onSelect={(id) => { editCategoryId = id; }}
-          />
-        </div>
-        <div class="space-y-1">
-          <Label for="ep-package">Package</Label>
-          <Input id="ep-package" bind:value={editPackage} placeholder="e.g. 0402" />
-        </div>
-        <div class="space-y-1">
-          <Label for="ep-datasheet">Datasheet URL</Label>
-          <Input id="ep-datasheet" type="url" bind:value={editDatasheetUrl} placeholder="https://…" />
-        </div>
-        <div class="space-y-1">
-          <Label for="ep-lifecycle">Lifecycle Status</Label>
-          <Select id="ep-lifecycle" bind:value={editLifecycleStatus}>
-            <option value="active">Active</option>
-            <option value="nrnd">NRND</option>
-            <option value="obsolete">Obsolete</option>
-            <option value="deprecated">Deprecated</option>
-            <option value="no_longer_available">No Longer Available</option>
-          </Select>
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <Button variant="outline" type="button" onclick={() => editPartOpen = false}>Cancel</Button>
-          <Button type="submit" disabled={editPartSaving}>
-            {editPartSaving ? 'Saving…' : 'Save Changes'}
-          </Button>
-        </div>
-      </form>
-    </Dialog.Content>
-  </Dialog.Portal>
-</Dialog.Root>
+{#if partQuery.data}
+  <EditPartDialog
+    bind:open={editPartOpen}
+    part={partQuery.data}
+    {teamId}
+    categories={categoriesQuery.data ?? []}
+    onsaved={handlePartSaved}
+  />
+{/if}
 
 <!-- Add to Cart Dialog -->
 <Dialog.Root bind:open={addToCartOpen}>

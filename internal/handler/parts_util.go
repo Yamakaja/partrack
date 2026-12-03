@@ -113,6 +113,8 @@ type partFullResponse struct {
 	EnrichedAt                 *string `json:"enriched_at"`
 	PreferredParameterSourceID *string `json:"preferred_parameter_source_id"`
 	CreatedAt                  string  `json:"created_at"`
+	// UserEditedFields names the fields pinned by a manual edit; enrichment leaves them alone.
+	UserEditedFields []string `json:"user_edited_fields"`
 }
 
 func toPartFullResponse(p dbgen.Part) partFullResponse {
@@ -132,6 +134,10 @@ func toPartFullResponse(p dbgen.Part) partFullResponse {
 		ImageURL:         p.ImageUrl,
 		LifecycleStatus:  string(p.LifecycleStatus),
 		CreatedAt:        p.CreatedAt.Time.UTC().Format(time.RFC3339),
+		UserEditedFields: p.UserEditedFields,
+	}
+	if resp.UserEditedFields == nil {
+		resp.UserEditedFields = []string{}
 	}
 	if p.TeamID.Valid {
 		s := p.TeamID.String()

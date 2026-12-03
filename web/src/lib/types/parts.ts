@@ -28,7 +28,12 @@ export interface Part {
   enriched_at: string | null;
   preferred_parameter_source_id: string | null;
   created_at: string;
+  /** Fields pinned by a manual edit (mpn, manufacturer, description, …); enrichment leaves them alone. */
+  user_edited_fields: string[];
+  /** Every alternative part number (distributor + user). */
   aliases: string[];
+  /** The user-added subset of aliases (editable); the rest are refreshed from the distributor. */
+  user_aliases: string[];
   // Inventory fields — present when team_id is passed to GET /parts/:id
   inventory_entry_id: string | null;
   quantity_on_hand: number | null;

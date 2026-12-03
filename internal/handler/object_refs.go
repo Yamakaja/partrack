@@ -94,7 +94,7 @@ func (h *Handler) resolveObjectSummaries(
 				out[id] = objectref.Summary{
 					Kind:      objectref.KindPart,
 					ID:        id,
-					Label:     objectref.PartLabel(r.Mpn, r.ShortDescription),
+					Label:     objectref.PartLabel(r.Mpn, r.ShortDescription, r.Description),
 					Qualifier: derefStr(r.Manufacturer),
 					Status:    string(r.LifecycleStatus),
 					Href:      objectref.Href(objectref.KindPart, tid, id, ""),

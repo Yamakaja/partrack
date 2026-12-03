@@ -139,7 +139,7 @@ INSERT INTO parts (scope, team_id, mpn, manufacturer, description, category, pac
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
         CASE WHEN $10::int IS NOT NULL THEN 'user' ELSE 'auto' END,
         $11, $12)
-RETURNING id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package
+RETURNING id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package, user_edited_fields
 `
 
 type CreatePartParams struct {
@@ -196,6 +196,7 @@ func (q *Queries) CreatePart(ctx context.Context, arg CreatePartParams) (Part, e
 		&i.CreatedBy,
 		&i.DeletedAt,
 		&i.CanonicalPackage,
+		&i.UserEditedFields,
 	)
 	return i, err
 }
@@ -226,9 +227,10 @@ func (q *Queries) DeleteListing(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
-const deleteParameter = `-- name: DeleteParameter :exec
+const deleteParameter = `-- name: DeleteParameter :many
 DELETE FROM part_parameters
 WHERE id = $1 AND part_id = $2 AND source_type = 'user'
+RETURNING name, value
 `
 
 type DeleteParameterParams struct {
@@ -236,11 +238,32 @@ type DeleteParameterParams struct {
 	PartID pgtype.UUID `json:"part_id"`
 }
 
+type DeleteParameterRow struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // Only deletes user-specified parameters; distributor-sourced ones are ignored.
 // Bound to part_id so a parameter cannot be deleted via an unrelated part route.
-func (q *Queries) DeleteParameter(ctx context.Context, arg DeleteParameterParams) error {
-	_, err := q.db.Exec(ctx, deleteParameter, arg.ID, arg.PartID)
-	return err
+// Returns the removed row (zero or one) so the edit can be logged.
+func (q *Queries) DeleteParameter(ctx context.Context, arg DeleteParameterParams) ([]DeleteParameterRow, error) {
+	rows, err := q.db.Query(ctx, deleteParameter, arg.ID, arg.PartID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeleteParameterRow
+	for rows.Next() {
+		var i DeleteParameterRow
+		if err := rows.Scan(&i.Name, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deletePart = `-- name: DeletePart :exec
@@ -442,6 +465,55 @@ func (q *Queries) FindGenericPartCandidatesBySignature(ctx context.Context, arg 
 		return nil, err
 	}
 	return items, nil
+}
+
+const findPartIdentityClash = `-- name: FindPartIdentityClash :one
+SELECT id, mpn, manufacturer, description, short_description
+FROM parts
+WHERE id <> $1
+  AND mpn = $2
+  AND LOWER(manufacturer) = LOWER($3)
+  AND scope = $4
+  AND (scope = 'global' OR team_id = $5)
+LIMIT 1
+`
+
+type FindPartIdentityClashParams struct {
+	ExcludeID    pgtype.UUID `json:"exclude_id"`
+	Mpn          *string     `json:"mpn"`
+	Manufacturer string      `json:"manufacturer"`
+	Scope        PartScope   `json:"scope"`
+	TeamID       pgtype.UUID `json:"team_id"`
+}
+
+type FindPartIdentityClashRow struct {
+	ID               pgtype.UUID `json:"id"`
+	Mpn              *string     `json:"mpn"`
+	Manufacturer     *string     `json:"manufacturer"`
+	Description      *string     `json:"description"`
+	ShortDescription *string     `json:"short_description"`
+}
+
+// The part that already holds (manufacturer, mpn) in the same uniqueness scope as
+// a part being renamed — the rows the parts_*_mpn_mfr_uniq indexes would reject.
+// Deliberately does not filter deleted_at: the unique indexes don't either.
+func (q *Queries) FindPartIdentityClash(ctx context.Context, arg FindPartIdentityClashParams) (FindPartIdentityClashRow, error) {
+	row := q.db.QueryRow(ctx, findPartIdentityClash,
+		arg.ExcludeID,
+		arg.Mpn,
+		arg.Manufacturer,
+		arg.Scope,
+		arg.TeamID,
+	)
+	var i FindPartIdentityClashRow
+	err := row.Scan(
+		&i.ID,
+		&i.Mpn,
+		&i.Manufacturer,
+		&i.Description,
+		&i.ShortDescription,
+	)
+	return i, err
 }
 
 const findPartsByMPNFuzzy = `-- name: FindPartsByMPNFuzzy :many
@@ -657,7 +729,7 @@ func (q *Queries) GetParametersByPartIDs(ctx context.Context, partIds []pgtype.U
 }
 
 const getPart = `-- name: GetPart :one
-SELECT id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package FROM parts WHERE id = $1
+SELECT id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package, user_edited_fields FROM parts WHERE id = $1
 `
 
 func (q *Queries) GetPart(ctx context.Context, id pgtype.UUID) (Part, error) {
@@ -686,6 +758,7 @@ func (q *Queries) GetPart(ctx context.Context, id pgtype.UUID) (Part, error) {
 		&i.CreatedBy,
 		&i.DeletedAt,
 		&i.CanonicalPackage,
+		&i.UserEditedFields,
 	)
 	return i, err
 }
@@ -728,6 +801,43 @@ func (q *Queries) GetPartByMPN(ctx context.Context, arg GetPartByMPNParams) (Get
 		&i.Category,
 		&i.Package,
 		&i.LifecycleStatus,
+	)
+	return i, err
+}
+
+const getPartForUpdate = `-- name: GetPartForUpdate :one
+SELECT id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package, user_edited_fields FROM parts WHERE id = $1 FOR UPDATE
+`
+
+// Row-locks a part for the duration of an edit transaction so two concurrent
+// edits cannot interleave their read-modify-write of the identity fields.
+func (q *Queries) GetPartForUpdate(ctx context.Context, id pgtype.UUID) (Part, error) {
+	row := q.db.QueryRow(ctx, getPartForUpdate, id)
+	var i Part
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.TeamID,
+		&i.Mpn,
+		&i.Manufacturer,
+		&i.Description,
+		&i.Category,
+		&i.Package,
+		&i.DatasheetUrl,
+		&i.LifecycleStatus,
+		&i.EnrichmentSourceID,
+		&i.EnrichedAt,
+		&i.PreferredParameterSourceID,
+		&i.CreatedAt,
+		&i.ShortDescription,
+		&i.ProductUrl,
+		&i.ImageUrl,
+		&i.CategoryID,
+		&i.CategorySource,
+		&i.CreatedBy,
+		&i.DeletedAt,
+		&i.CanonicalPackage,
+		&i.UserEditedFields,
 	)
 	return i, err
 }
@@ -831,7 +941,7 @@ SELECT
     p.id, p.scope, p.team_id, p.mpn, p.manufacturer, p.description,
     p.category, p.category_id, p.category_source, p.package, p.datasheet_url, p.lifecycle_status,
     p.enrichment_source_id, p.enriched_at, p.preferred_parameter_source_id, p.created_at,
-    p.short_description, p.product_url, p.image_url,
+    p.short_description, p.product_url, p.image_url, p.user_edited_fields,
     c.display_name         AS category_name,
     c.parent_id            AS category_parent_id,
     ie.id                  AS inventory_entry_id,
@@ -879,6 +989,7 @@ type GetPartWithInventoryRow struct {
 	ShortDescription           *string             `json:"short_description"`
 	ProductUrl                 *string             `json:"product_url"`
 	ImageUrl                   *string             `json:"image_url"`
+	UserEditedFields           []string            `json:"user_edited_fields"`
 	CategoryName               *string             `json:"category_name"`
 	CategoryParentID           *int32              `json:"category_parent_id"`
 	InventoryEntryID           pgtype.UUID         `json:"inventory_entry_id"`
@@ -917,6 +1028,7 @@ func (q *Queries) GetPartWithInventory(ctx context.Context, arg GetPartWithInven
 		&i.ShortDescription,
 		&i.ProductUrl,
 		&i.ImageUrl,
+		&i.UserEditedFields,
 		&i.CategoryName,
 		&i.CategoryParentID,
 		&i.InventoryEntryID,
@@ -974,7 +1086,7 @@ func (q *Queries) GetPartsBrief(ctx context.Context, ids []pgtype.UUID) ([]GetPa
 }
 
 const getPartsForManifest = `-- name: GetPartsForManifest :many
-SELECT id, mpn, manufacturer, short_description, lifecycle_status
+SELECT id, mpn, manufacturer, short_description, description, lifecycle_status
 FROM parts
 WHERE id = ANY($1::uuid[])
   AND (scope = 'global' OR (scope = 'team' AND team_id = $2))
@@ -990,6 +1102,7 @@ type GetPartsForManifestRow struct {
 	Mpn              *string             `json:"mpn"`
 	Manufacturer     *string             `json:"manufacturer"`
 	ShortDescription *string             `json:"short_description"`
+	Description      *string             `json:"description"`
 	LifecycleStatus  PartLifecycleStatus `json:"lifecycle_status"`
 }
 
@@ -1010,6 +1123,7 @@ func (q *Queries) GetPartsForManifest(ctx context.Context, arg GetPartsForManife
 			&i.Mpn,
 			&i.Manufacturer,
 			&i.ShortDescription,
+			&i.Description,
 			&i.LifecycleStatus,
 		); err != nil {
 			return nil, err
@@ -1353,8 +1467,11 @@ WHERE p.scope = 'team'
   AND p.team_id = $1
   AND (p.mpn IS NULL OR p.manufacturer = 'Generic')
   AND p.category_id = $2
-  AND p.canonical_package = $3
+  -- IS NOT DISTINCT FROM: a package-less generic must still find its twin (NULL =
+  -- NULL is never true, which used to create a duplicate on every request).
+  AND p.canonical_package IS NOT DISTINCT FROM $3
   AND p.lifecycle_status = 'active'
+  AND p.deleted_at IS NULL
 ORDER BY p.id
 `
 
@@ -1693,6 +1810,66 @@ func (q *Queries) ListParts(ctx context.Context, arg ListPartsParams) ([]ListPar
 	return items, nil
 }
 
+const listPartsByAlias = `-- name: ListPartsByAlias :many
+SELECT DISTINCT p.id, p.mpn, p.manufacturer, p.description, p.category, p.package, p.lifecycle_status, p.scope
+FROM parts p
+JOIN part_aliases pa ON pa.part_id = p.id
+WHERE pa.alias = $1
+  AND (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $2))
+  AND p.deleted_at IS NULL
+ORDER BY p.scope DESC
+LIMIT 10
+`
+
+type ListPartsByAliasParams struct {
+	Alias  string      `json:"alias"`
+	TeamID pgtype.UUID `json:"team_id"`
+}
+
+type ListPartsByAliasRow struct {
+	ID              pgtype.UUID         `json:"id"`
+	Mpn             *string             `json:"mpn"`
+	Manufacturer    *string             `json:"manufacturer"`
+	Description     *string             `json:"description"`
+	Category        *string             `json:"category"`
+	Package         *string             `json:"package"`
+	LifecycleStatus PartLifecycleStatus `json:"lifecycle_status"`
+	Scope           PartScope           `json:"scope"`
+}
+
+// Parts carrying an exact alias (team-scoped before global, up to 10). The BOM
+// resolver's rung after an exact-MPN miss: a renamed part keeps its old MPN as a
+// user alias, and distributors list packaging variants as aliases, so a BOM that
+// names the part by one of those still matches it exactly rather than fuzzily.
+func (q *Queries) ListPartsByAlias(ctx context.Context, arg ListPartsByAliasParams) ([]ListPartsByAliasRow, error) {
+	rows, err := q.db.Query(ctx, listPartsByAlias, arg.Alias, arg.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPartsByAliasRow
+	for rows.Next() {
+		var i ListPartsByAliasRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Mpn,
+			&i.Manufacturer,
+			&i.Description,
+			&i.Category,
+			&i.Package,
+			&i.LifecycleStatus,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPartsByMPN = `-- name: ListPartsByMPN :many
 SELECT id, mpn, manufacturer, description, category, package, lifecycle_status
 FROM parts
@@ -2016,15 +2193,22 @@ const setPartEnriched = `-- name: SetPartEnriched :exec
 UPDATE parts
 SET enrichment_source_id = $2,
     enriched_at          = NOW(),
-    lifecycle_status     = COALESCE($3::part_lifecycle_status, lifecycle_status),
-    mpn                  = COALESCE($4, mpn),
-    description          = COALESCE($5, description),
-    datasheet_url        = COALESCE($6, datasheet_url),
-    short_description    = COALESCE($7, short_description),
+    lifecycle_status     = CASE WHEN 'lifecycle_status' = ANY(user_edited_fields) THEN lifecycle_status
+                                ELSE COALESCE($3::part_lifecycle_status, lifecycle_status) END,
+    mpn                  = CASE WHEN 'mpn' = ANY(user_edited_fields) THEN mpn
+                                ELSE COALESCE($4, mpn) END,
+    description          = CASE WHEN 'description' = ANY(user_edited_fields) THEN description
+                                ELSE COALESCE($5, description) END,
+    datasheet_url        = CASE WHEN 'datasheet_url' = ANY(user_edited_fields) THEN datasheet_url
+                                ELSE COALESCE($6, datasheet_url) END,
+    short_description    = CASE WHEN 'short_description' = ANY(user_edited_fields) THEN short_description
+                                ELSE COALESCE($7, short_description) END,
     product_url          = COALESCE($8, product_url),
     image_url            = COALESCE($9, image_url),
-    package              = COALESCE($10, package),
-    canonical_package    = COALESCE($11, canonical_package),
+    package              = CASE WHEN 'package' = ANY(user_edited_fields) THEN package
+                                ELSE COALESCE($10, package) END,
+    canonical_package    = CASE WHEN 'package' = ANY(user_edited_fields) THEN canonical_package
+                                ELSE COALESCE($11, canonical_package) END,
     category_id          = CASE
                                WHEN category_source = 'auto' AND $12::int IS NOT NULL
                                THEN $12::int
@@ -2054,6 +2238,8 @@ type SetPartEnrichedParams struct {
 // both follow the same COALESCE rule so re-enrichment keeps parametric matching working.
 // category_id is only updated when the part's category_source is 'auto' and a non-NULL
 // new_category_id is provided; user-assigned categories are never overwritten by enrichment.
+// Any field named in user_edited_fields was set by hand in the part editor and is
+// left exactly as the user wrote it (including a deliberate NULL).
 func (q *Queries) SetPartEnriched(ctx context.Context, arg SetPartEnrichedParams) error {
 	_, err := q.db.Exec(ctx, setPartEnriched,
 		arg.ID,
@@ -2124,45 +2310,60 @@ func (q *Queries) UpdateListingData(ctx context.Context, arg UpdateListingDataPa
 
 const updatePart = `-- name: UpdatePart :one
 UPDATE parts
-SET description                   = COALESCE($1, description),
-    category                      = COALESCE($2, category),
-    category_id                   = COALESCE($3, category_id),
-    category_source               = CASE
-                                        WHEN $3::int IS NOT NULL THEN 'user'
-                                        ELSE category_source
-                                    END,
-    package                       = COALESCE($4, package),
-    canonical_package             = COALESCE($5, canonical_package),
-    datasheet_url                 = COALESCE($6, datasheet_url),
-    lifecycle_status              = COALESCE($7, lifecycle_status),
-    preferred_parameter_source_id = COALESCE($8,
-                                             preferred_parameter_source_id)
-WHERE id = $9
-RETURNING id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package
+SET mpn                           = $1,
+    manufacturer                  = $2,
+    short_description             = $3,
+    description                   = $4,
+    category                      = $5,
+    category_id                   = $6,
+    category_source               = $7,
+    package                       = $8,
+    canonical_package             = $9,
+    datasheet_url                 = $10,
+    lifecycle_status              = $11,
+    preferred_parameter_source_id = $12,
+    user_edited_fields            = $13::text[]
+WHERE id = $14
+RETURNING id, scope, team_id, mpn, manufacturer, description, category, package, datasheet_url, lifecycle_status, enrichment_source_id, enriched_at, preferred_parameter_source_id, created_at, short_description, product_url, image_url, category_id, category_source, created_by, deleted_at, canonical_package, user_edited_fields
 `
 
 type UpdatePartParams struct {
-	Description                *string                 `json:"description"`
-	Category                   *string                 `json:"category"`
-	CategoryID                 *int32                  `json:"category_id"`
-	Package                    *string                 `json:"package"`
-	CanonicalPackage           *string                 `json:"canonical_package"`
-	DatasheetUrl               *string                 `json:"datasheet_url"`
-	LifecycleStatus            NullPartLifecycleStatus `json:"lifecycle_status"`
-	PreferredParameterSourceID pgtype.UUID             `json:"preferred_parameter_source_id"`
-	ID                         pgtype.UUID             `json:"id"`
+	Mpn                        *string             `json:"mpn"`
+	Manufacturer               *string             `json:"manufacturer"`
+	ShortDescription           *string             `json:"short_description"`
+	Description                *string             `json:"description"`
+	Category                   *string             `json:"category"`
+	CategoryID                 *int32              `json:"category_id"`
+	CategorySource             string              `json:"category_source"`
+	Package                    *string             `json:"package"`
+	CanonicalPackage           *string             `json:"canonical_package"`
+	DatasheetUrl               *string             `json:"datasheet_url"`
+	LifecycleStatus            PartLifecycleStatus `json:"lifecycle_status"`
+	PreferredParameterSourceID pgtype.UUID         `json:"preferred_parameter_source_id"`
+	UserEditedFields           []string            `json:"user_edited_fields"`
+	ID                         pgtype.UUID         `json:"id"`
 }
 
+// Writes the complete editable state of a part. The handler merges the request
+// onto the locked current row (GetPartForUpdate) and passes every field, so a
+// NULL here means "clear", not "keep" — that is what lets an edit remove a wrong
+// datasheet or manufacturer. user_edited_fields records which fields the user
+// has touched so SetPartEnriched leaves them alone.
 func (q *Queries) UpdatePart(ctx context.Context, arg UpdatePartParams) (Part, error) {
 	row := q.db.QueryRow(ctx, updatePart,
+		arg.Mpn,
+		arg.Manufacturer,
+		arg.ShortDescription,
 		arg.Description,
 		arg.Category,
 		arg.CategoryID,
+		arg.CategorySource,
 		arg.Package,
 		arg.CanonicalPackage,
 		arg.DatasheetUrl,
 		arg.LifecycleStatus,
 		arg.PreferredParameterSourceID,
+		arg.UserEditedFields,
 		arg.ID,
 	)
 	var i Part
@@ -2189,6 +2390,7 @@ func (q *Queries) UpdatePart(ctx context.Context, arg UpdatePartParams) (Part, e
 		&i.CreatedBy,
 		&i.DeletedAt,
 		&i.CanonicalPackage,
+		&i.UserEditedFields,
 	)
 	return i, err
 }

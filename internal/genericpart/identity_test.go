@@ -70,3 +70,26 @@ func TestSynthesize(t *testing.T) {
 		}
 	})
 }
+
+func TestDescribe(t *testing.T) {
+	t.Run("category without a generic code still gets a name", func(t *testing.T) {
+		got := Describe("frequency", nil, "Crystals, Oscillators, Resonators", "HC49", []Param{
+			{Slug: "frequency", Numeric: num(16e6), UnitSymbol: "Hz"},
+			{Slug: "load-capacitance", Numeric: num(18e-12), UnitSymbol: "F"},
+		})
+		if got != "16 MHz 18 pF HC49 Crystal" {
+			t.Errorf("Describe = %q", got)
+		}
+	})
+	t.Run("no value param, text params only", func(t *testing.T) {
+		got := Describe("", nil, "LEDs", "0603", []Param{{Slug: "color", Value: "Red"}})
+		if got != "Red 0603 LED" {
+			t.Errorf("Describe = %q", got)
+		}
+	})
+	t.Run("nothing at all", func(t *testing.T) {
+		if got := Describe("", nil, "", "", nil); got != "Generic part" {
+			t.Errorf("Describe = %q", got)
+		}
+	})
+}

@@ -184,14 +184,6 @@ func (h *Handler) requirePartVisible(w http.ResponseWriter, r *http.Request, par
 	return part, true
 }
 
-// requirePartManualEdit authorizes a MANUAL edit (user-specified parameter, or a
-// field edit) to a part addressed by bare id. It is requirePartEdit without the
-// team context; see there for the rules.
-func (h *Handler) requirePartManualEdit(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, bool) {
-	part, _, ok := h.requirePartEdit(w, r, partID)
-	return part, ok
-}
-
 // requirePartEdit authorizes a MANUAL edit to a part and resolves the team the
 // edit acts on behalf of, which is where the edit is attributed (activity log).
 // The userbase is assumed cooperative: anyone who can work with a part may
