@@ -815,6 +815,7 @@ type PartCollection struct {
 	CollectCaptureQty *bool              `json:"collect_capture_qty"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Shared            bool               `json:"shared"`
 }
 
 type PartCollectionItem struct {
@@ -824,6 +825,7 @@ type PartCollectionItem struct {
 	Quantity     *int32             `json:"quantity"`
 	Note         *string            `json:"note"`
 	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
+	CheckedBy    pgtype.UUID        `json:"checked_by"`
 }
 
 type PartNote struct {

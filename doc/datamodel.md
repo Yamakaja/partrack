@@ -245,6 +245,35 @@ Key data:
 
 ---
 
+### List (Part Collection)
+A named bag of parts with optional quantities — a scratchpad for a pile on the bench, a pick list, a set of parts to audit. A List is a passive container: all of its meaning lives in the operations applied to it (add to cart, check out, assign storage, scanner Collect / Pick / Filter). It never moves stock by itself.
+
+Key data:
+- Reference to Team and **owner** (User)
+- Name, archived flag
+- **Shared** flag — a single "share with team" switch, controlled by the owner
+- Scanner Collect's quantity-capture toggle (nullable: not decided yet)
+
+Visibility and rights:
+- **Private** (the default): visible to the owner only. A teammate's private list does not exist as far as anyone else is concerned — not even a global admin.
+- **Shared**: visible to every member of the team. Any member may tick rows and edit items (add, remove, quantity, note). Only the owner may rename, archive, unshare or delete it; a global admin counts as owner on a shared list.
+- There are no per-person grants. Lists are hidden from viewers either way (they are working data for members).
+
+Lists are scratch data: deleting one is a hard delete, and list operations are not recorded in the activity log.
+
+---
+
+### List Item
+One part on a List. A part appears at most once per list; adding it again merges (a carried quantity sums onto the row, a bare add leaves it untouched).
+
+Key data:
+- Reference to List and Part (resolved catalog parts only)
+- Optional quantity (null = membership only; quantitative operations skip such rows)
+- Optional note
+- **Checked at** / **checked by** — a persisted, cross-device selection: the phone's Pick mode ticks rows as it finds the parts, and the desktop acts on the ticked rows. On a shared list several people tick the same rows, so the tick records *who* as well as *when*; re-ticking a row keeps the original author and time. Both are null when unchecked (and `checked by` is null for ticks older than the column, or after the user is deleted).
+
+---
+
 ### Build
 A recorded PCB assembly event. Captures how many boards were built from a specific BOM revision, and drives the stock deductions for each consumed component.
 
@@ -496,6 +525,7 @@ Team
  ├── has many Storage Locations
  ├── has many Distributor Configs
  ├── has one Shopping Cart
+ ├── has many Lists  (each owned by a User; private, or shared with the team)
  ├── has many Builds
  └── has many General Checkouts
 
@@ -672,3 +702,4 @@ erDiagram
 | 14 | User attribution is recorded on all operational entities: Project (`created_by`), BOM Revision (`imported_by`), Build (`recorded_by`), General Checkout (`performed_by`), Order (`created_by`), and Stock Adjustment (`created_by`). These references are non-nullable — every event has an accountable user. Deactivated users are preserved so historical references remain valid. |
 | 15 | Team Membership uses four ordered roles: `viewer` (read-only) < `member` (inventory ops) < `purchaser` (procurement) < `admin` (configuration + user management). Roles are strictly hierarchical; there are no per-user permission overrides. |
 | 16 | Parameter normalisation is backed by a first-class registry rather than a hardcoded map: **Parameter Definition** (canonical parameters, with a `value_type` driving SI parsing) and **Distributor Parameter Mapping** (distributor parameter → definition, auto-populated and admin-curated). Both are global/system-level. Part Parameters carry a nullable `parameter_id` plus parsed `numeric_value`/`numeric_value_max`; user-entered parameters are resolved and parsed on write the same as distributor values, so manual parts and overrides are searchable. Numeric value-based search/filtering by parameter is in scope and implemented; automated parameter-based substitution matching remains a future concern. |
+| 17 | Lists (part collections) are owned by one user and private by default. Sharing is a single per-list "share with team" switch, not per-person grants: a shared list is visible to every team member, who may tick rows and edit items, while rename / archive / unshare / delete stay with the owner (global admins act as owner on shared lists only). Visibility is enforced in every query (team + owner-or-shared), so a private list never resolves for anyone else. Ticks record who made them. |

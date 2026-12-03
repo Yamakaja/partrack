@@ -17,8 +17,8 @@ import (
 )
 
 // Scanner Collect mode: scan a pile of bags INTO a part collection ("list").
-// Collections are user-private; the scan token resolves to the owning user, so
-// the same owner filter the desktop handlers use applies verbatim here.
+// The scan token resolves to its user, so the same visibility rule the desktop
+// handlers use (own lists + the team's shared lists) applies verbatim here.
 //
 // Collect is resolve-only on the catalog side: it reuses the barcode→SKU→
 // listing→part lookup chain but deliberately NOT writeLookupFound — collecting
@@ -91,36 +91,44 @@ func (h *Handler) resolveBarcodePart(ctx context.Context, teamID pgtype.UUID, pa
 	return nil, nil
 }
 
-// scanCollectionOwned loads a collection owned by the scan token's user within
-// the scan session's team; writes 404 otherwise.
-func (h *Handler) scanCollectionOwned(w http.ResponseWriter, r *http.Request, sess *dbgen.ScanSession, collectionIDStr string) (dbgen.PartCollection, bool) {
-	var collectionID pgtype.UUID
-	if err := collectionID.Scan(collectionIDStr); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid collection id", "BAD_REQUEST")
-		return dbgen.PartCollection{}, false
+// scanCollectionVisible loads a collection the scan token's user may see —
+// their own or one shared with the session's team; writes 404 otherwise.
+func (h *Handler) scanCollectionVisible(w http.ResponseWriter, r *http.Request, sess *dbgen.ScanSession, collectionIDStr string) (dbgen.GetPartCollectionRow, bool) {
+	actor, ok := collectionActorFromRequest(w, r)
+	if !ok {
+		return dbgen.GetPartCollectionRow{}, false
 	}
-	var userID pgtype.UUID
-	if err := userID.Scan(userIDFromContext(r)); err != nil {
-		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
-		return dbgen.PartCollection{}, false
+	return h.loadVisibleCollection(w, r, collectionIDStr, actor, sess.TeamID)
+}
+
+// phoneStreamEvent picks the team-hub events the phone's /scan/stream should
+// carry and flattens them into the stream's {type, ...} message shape.
+//
+// Only collection_changed is forwarded: the phone's list views (Pick's
+// outstanding sheet, the read-only list, the picker) refetch on it, so a tick
+// made at the desktop — or by a teammate on a shared list — shows up without
+// leaving the screen. Everything else on the hub is desktop-only.
+func phoneStreamEvent(ev worker.Event) ([]byte, bool) {
+	if ev.Type != "collection_changed" {
+		return nil, false
 	}
-	c, err := h.Queries.GetPartCollection(r.Context(), dbgen.GetPartCollectionParams{
-		ID: collectionID, UserID: userID, TeamID: sess.TeamID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "collection not found", "NOT_FOUND")
-		} else {
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+	data := map[string]any{}
+	if len(ev.Data) > 0 {
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			return nil, false
 		}
-		return dbgen.PartCollection{}, false
 	}
-	return c, true
+	data["type"] = ev.Type
+	msg, err := json.Marshal(data)
+	if err != nil {
+		return nil, false
+	}
+	return msg, true
 }
 
 // publishCollectActivity emits the standardized scanner_activity event for the
-// future live-activity island. Collect targets a private list, so the event is
-// owner-targeted like collection_changed.
+// future live-activity island. It describes this user's own scanner, so it is
+// targeted at them even when the list is shared.
 func (h *Handler) publishCollectActivity(r *http.Request, sess *dbgen.ScanSession, listName, state, lastLabel string) {
 	var last any
 	if lastLabel != "" {
@@ -142,7 +150,8 @@ func (h *Handler) publishCollectActivity(r *http.Request, sess *dbgen.ScanSessio
 }
 
 // ListScanCollections handles GET /api/v1/scan/collections — the phone's list
-// picker: the token user's active lists in the session's team.
+// picker: the token user's active lists in the session's team, plus the
+// team's shared lists (`is_owner` false, with `owner_name`).
 func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 	sess, err := h.scanSessionFromScanToken(r)
 	if err != nil {
@@ -156,13 +165,12 @@ func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 	if !h.requireScanMember(w, r, sess) {
 		return
 	}
-	var userID pgtype.UUID
-	if err := userID.Scan(userIDFromContext(r)); err != nil {
-		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
+	actor, ok := collectionActorFromRequest(w, r)
+	if !ok {
 		return
 	}
 	rows, err := h.Queries.ListPartCollections(r.Context(), dbgen.ListPartCollectionsParams{
-		UserID: userID, TeamID: sess.TeamID, IncludeArchived: false,
+		UserID: actor.ID, TeamID: sess.TeamID, IncludeArchived: false,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
@@ -176,6 +184,9 @@ func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 		TotalQuantity     int64  `json:"total_quantity"`
 		CheckedCount      int32  `json:"checked_count"`
 		UpdatedAt         string `json:"updated_at"`
+		Shared            bool   `json:"shared"`
+		IsOwner           bool   `json:"is_owner"`
+		OwnerName         string `json:"owner_name"`
 	}
 	resp := make([]item, 0, len(rows))
 	for _, c := range rows {
@@ -187,6 +198,9 @@ func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 			TotalQuantity:     c.TotalQuantity,
 			CheckedCount:      c.CheckedCount,
 			UpdatedAt:         c.UpdatedAt.Time.UTC().Format(time.RFC3339),
+			Shared:            c.Shared,
+			IsOwner:           c.UserID == actor.ID,
+			OwnerName:         c.OwnerName,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"collections": resp})
@@ -229,9 +243,10 @@ func (h *Handler) CreateScanCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, sess.TeamID, c.ID.String())
+	h.publishCollectionChanged(r, sess.TeamID, c.ID, false)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id": c.ID.String(), "name": c.Name, "collect_capture_qty": c.CollectCaptureQty,
+		"shared": false, "is_owner": true,
 	})
 }
 
@@ -251,7 +266,7 @@ func (h *Handler) UpdateScanCollection(w http.ResponseWriter, r *http.Request) {
 	if !h.requireScanMember(w, r, sess) {
 		return
 	}
-	c, ok := h.scanCollectionOwned(w, r, sess, chi.URLParam(r, "collectionId"))
+	c, ok := h.scanCollectionVisible(w, r, sess, chi.URLParam(r, "collectionId"))
 	if !ok {
 		return
 	}
@@ -262,17 +277,21 @@ func (h *Handler) UpdateScanCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "collect_capture_qty is required", "BAD_REQUEST")
 		return
 	}
-	var userID pgtype.UUID
-	_ = userID.Scan(userIDFromContext(r)) //nolint:errcheck // validated by scanCollectionOwned
-	updated, err := h.Queries.UpdatePartCollection(r.Context(), dbgen.UpdatePartCollectionParams{
-		ID: c.ID, UserID: userID, TeamID: sess.TeamID,
+	var actorID pgtype.UUID
+	_ = actorID.Scan(userIDFromContext(r)) //nolint:errcheck // validated by scanCollectionVisible
+	updated, err := h.Queries.SetPartCollectionCaptureQty(r.Context(), dbgen.SetPartCollectionCaptureQtyParams{
+		ID: c.ID, TeamID: sess.TeamID, ActorID: actorID,
 		CollectCaptureQty: body.CollectCaptureQty,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "collection not found", "NOT_FOUND")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		}
 		return
 	}
-	h.publishCollectionChanged(r, sess.TeamID, updated.ID.String())
+	h.publishCollectionChanged(r, sess.TeamID, c.ID, c.Shared)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": updated.ID.String(), "collect_capture_qty": updated.CollectCaptureQty,
 	})
@@ -291,7 +310,7 @@ func (h *Handler) ListScanCollectionItems(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusGone)
 		return
 	}
-	c, ok := h.scanCollectionOwned(w, r, sess, chi.URLParam(r, "collectionId"))
+	c, ok := h.scanCollectionVisible(w, r, sess, chi.URLParam(r, "collectionId"))
 	if !ok {
 		return
 	}
@@ -313,6 +332,8 @@ func (h *Handler) ListScanCollectionItems(w http.ResponseWriter, r *http.Request
 		Quantity        *int32    `json:"quantity"`
 		Note            *string   `json:"note"`
 		CheckedAt       *string   `json:"checked_at"`
+		CheckedBy       *string   `json:"checked_by"`
+		CheckedByName   *string   `json:"checked_by_name"`
 		Mpn             *string   `json:"mpn"`
 		Description     string    `json:"description"`
 		QuantityOnHand  *int32    `json:"quantity_on_hand"`
@@ -326,6 +347,8 @@ func (h *Handler) ListScanCollectionItems(w http.ResponseWriter, r *http.Request
 			Quantity:       row.Quantity,
 			Note:           row.Note,
 			CheckedAt:      timestamptzString(row.CheckedAt),
+			CheckedBy:      uuidPtrString(row.CheckedBy),
+			CheckedByName:  checkedByName(row.CheckedBy, row.CheckedByName),
 			Mpn:            row.Mpn,
 			Description:    row.PartDescription,
 			QuantityOnHand: row.QuantityOnHand,
@@ -335,7 +358,14 @@ func (h *Handler) ListScanCollectionItems(w http.ResponseWriter, r *http.Request
 		}
 		items = append(items, it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": c.Name, "items": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": c.Name, "items": items,
+		// The phone needs these to word whole-list confirmations ("this
+		// clears ticks other people made") and to label the owner.
+		"shared": c.Shared, "owner_name": c.OwnerName,
+		"is_owner":  c.UserID.String() == userIDFromContext(r),
+		"viewer_id": userIDFromContext(r),
+	})
 }
 
 // CollectScan handles POST /api/v1/scan/collect — one scan of the Collect loop.
@@ -378,7 +408,7 @@ func (h *Handler) CollectScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "quantity must be positive", "BAD_REQUEST")
 		return
 	}
-	c, ok := h.scanCollectionOwned(w, r, sess, body.CollectionID)
+	c, ok := h.scanCollectionVisible(w, r, sess, body.CollectionID)
 	if !ok {
 		return
 	}
@@ -471,7 +501,7 @@ func (h *Handler) CollectScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.publishCollectionChanged(r, sess.TeamID, c.ID.String())
+	h.publishCollectionChanged(r, sess.TeamID, c.ID, c.Shared)
 	label := ""
 	if part.Mpn != nil {
 		label = *part.Mpn

@@ -373,8 +373,8 @@ func registerRoutes(r chi.Router, h *handler.Handler, mw *middleware.Middleware)
 					// Checkouts
 					r.Post("/checkouts", h.CreateCheckout)
 
-					// Part collections ("Lists") — user-private within the team;
-					// every handler filters to the acting user.
+					// Part collections ("Lists") — private to their owner unless shared
+					// with the team; every handler filters to (owner OR shared).
 					r.Get("/collections", h.ListCollections)
 					r.Post("/collections", h.CreateCollection)
 					r.Get("/collections/{collectionId}", h.GetCollection)

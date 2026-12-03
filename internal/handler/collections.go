@@ -9,21 +9,34 @@ import (
 	"time"
 
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
+	"github.com/Yamakaja/partrack/internal/middleware"
 	"github.com/Yamakaja/partrack/internal/worker"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Part collections ("Lists") are user-private within a team: every data-layer
-// query filters by (user_id, team_id), so another user's collection id simply
-// does not resolve (404) — the same data-layer IDOR closure the rest of the
-// app uses for teams, applied one level down.
+// Part collections ("Lists") are owned by one user within a team and private
+// to that user unless the owner flips the list's single "share with team"
+// switch. Visibility is enforced at the data layer: every query that addresses
+// a collection filters on team_id AND (owner OR shared), so a teammate's
+// private list simply does not resolve (404) — the same IDOR closure the rest
+// of the app uses for teams, applied one level down.
+//
+// On a shared list any member may tick rows and edit items; rename, archive,
+// share/unshare and delete stay with the owner (a global admin counts as owner
+// on a shared list, never on a private one). Those verbs are narrowed in their
+// own WHERE clauses too, so the handler's 403 is a courtesy, not the guard.
 
 type collectionResponse struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
 	Archived          bool   `json:"archived"`
+	Shared            bool   `json:"shared"`
+	OwnerID           string `json:"owner_id"`
+	OwnerName         string `json:"owner_name"`
+	IsOwner           bool   `json:"is_owner"`
+	CanManage         bool   `json:"can_manage"`
 	CollectCaptureQty *bool  `json:"collect_capture_qty"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
@@ -50,17 +63,52 @@ type collectionItemResponse struct {
 	// Selection state. Null = unchecked. Persisted (not a transient UI
 	// selection) so the phone's pick mode can write it and the desktop see it.
 	CheckedAt *string `json:"checked_at"`
+	// Who ticked the row — on a shared list "checked" alone doesn't say whether
+	// you or a teammate dealt with it. Null when unchecked, for ticks older
+	// than the column, or once the user is deleted.
+	CheckedBy     *string `json:"checked_by"`
+	CheckedByName *string `json:"checked_by_name"`
 }
 
-func collectionToResponse(c dbgen.PartCollection) collectionResponse {
+// collectionActor is the acting user as the collection rules see them: whose
+// lists are "mine", and whether owner verbs extend to shared lists of others.
+type collectionActor struct {
+	ID      pgtype.UUID
+	IsAdmin bool
+}
+
+// canManage reports whether the actor may use the owner verbs (rename,
+// archive, share/unshare, delete) on c. Mirrors the WHERE clause of
+// UpdatePartCollection / DeletePartCollection.
+func (a collectionActor) canManage(c dbgen.GetPartCollectionRow) bool {
+	return c.UserID == a.ID || (c.Shared && a.IsAdmin)
+}
+
+func collectionRowToResponse(c dbgen.GetPartCollectionRow, actor collectionActor) collectionResponse {
 	return collectionResponse{
 		ID:                c.ID.String(),
 		Name:              c.Name,
 		Archived:          c.Archived,
+		Shared:            c.Shared,
+		OwnerID:           c.UserID.String(),
+		OwnerName:         c.OwnerName,
+		IsOwner:           c.UserID == actor.ID,
+		CanManage:         actor.canManage(c),
 		CollectCaptureQty: c.CollectCaptureQty,
 		CreatedAt:         c.CreatedAt.Time.UTC().Format(time.RFC3339),
 		UpdatedAt:         c.UpdatedAt.Time.UTC().Format(time.RFC3339),
 	}
+}
+
+// withCollectionUpdate folds the table row an UPDATE returned back onto the
+// loaded row (which also carries the owner's display name).
+func withCollectionUpdate(c dbgen.GetPartCollectionRow, u dbgen.PartCollection) dbgen.GetPartCollectionRow {
+	c.Name = u.Name
+	c.Archived = u.Archived
+	c.Shared = u.Shared
+	c.CollectCaptureQty = u.CollectCaptureQty
+	c.UpdatedAt = u.UpdatedAt
+	return c
 }
 
 func collectionItemToResponse(it dbgen.ListPartCollectionItemsRow) collectionItemResponse {
@@ -75,44 +123,70 @@ func collectionItemToResponse(it dbgen.ListPartCollectionItemsRow) collectionIte
 		LifecycleStatus: string(it.LifecycleStatus),
 		ImageURL:        it.ImageUrl,
 		CheckedAt:       timestamptzString(it.CheckedAt),
+		CheckedBy:       uuidPtrString(it.CheckedBy),
+		CheckedByName:   checkedByName(it.CheckedBy, it.CheckedByName),
 	}
 }
 
+// checkedByName drops a stale name when the tick has no author (the LEFT JOIN
+// already yields NULL then; this just keeps the pair consistent).
+func checkedByName(by pgtype.UUID, name *string) *string {
+	if !by.Valid {
+		return nil
+	}
+	return name
+}
+
 // collectionItemMutationResponse is the row echo every item write returns.
-func collectionItemMutationResponse(id, partID pgtype.UUID, quantity *int32, note *string, checkedAt pgtype.Timestamptz) map[string]any {
+// The author's name is left to the next read; the echo carries the id only.
+func collectionItemMutationResponse(id, partID pgtype.UUID, quantity *int32, note *string, checkedAt pgtype.Timestamptz, checkedBy pgtype.UUID) map[string]any {
 	return map[string]any{
 		"id":         id.String(),
 		"part_id":    partID.String(),
 		"quantity":   quantity,
 		"note":       note,
 		"checked_at": timestamptzString(checkedAt),
+		"checked_by": uuidPtrString(checkedBy),
 	}
 }
 
 // collectionScope parses the team id from the URL and the acting user from the
-// context. Both are required for every collection query's owner filter.
-func collectionScope(w http.ResponseWriter, r *http.Request) (userID, teamID pgtype.UUID, ok bool) {
+// context. Both are required for every collection query's visibility filter.
+func collectionScope(w http.ResponseWriter, r *http.Request) (actor collectionActor, teamID pgtype.UUID, ok bool) {
 	if err := teamID.Scan(chi.URLParam(r, "teamId")); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team id", "BAD_REQUEST")
-		return userID, teamID, false
+		return actor, teamID, false
 	}
-	if err := userID.Scan(userIDFromContext(r)); err != nil {
-		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
-		return userID, teamID, false
-	}
-	return userID, teamID, true
+	actor, ok = collectionActorFromRequest(w, r)
+	return actor, teamID, ok
 }
 
-// requireCollectionOwned loads the collection iff it belongs to the acting
-// user within this team; otherwise writes 404 (existence is not revealed).
-func (h *Handler) requireCollectionOwned(w http.ResponseWriter, r *http.Request, userID, teamID pgtype.UUID) (dbgen.PartCollection, bool) {
+func collectionActorFromRequest(w http.ResponseWriter, r *http.Request) (collectionActor, bool) {
+	var actor collectionActor
+	u := middleware.UserFromContext(r.Context())
+	if u == nil {
+		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
+		return actor, false
+	}
+	if err := actor.ID.Scan(u.ID); err != nil {
+		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
+		return actor, false
+	}
+	actor.IsAdmin = u.IsAdmin
+	return actor, true
+}
+
+// loadVisibleCollection loads the collection iff the actor may see it (their
+// own, or shared within the team); otherwise writes 404 — a teammate's private
+// list is not revealed to exist.
+func (h *Handler) loadVisibleCollection(w http.ResponseWriter, r *http.Request, collectionIDStr string, actor collectionActor, teamID pgtype.UUID) (dbgen.GetPartCollectionRow, bool) {
 	var collectionID pgtype.UUID
-	if err := collectionID.Scan(chi.URLParam(r, "collectionId")); err != nil {
+	if err := collectionID.Scan(collectionIDStr); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid collection id", "BAD_REQUEST")
-		return dbgen.PartCollection{}, false
+		return dbgen.GetPartCollectionRow{}, false
 	}
 	c, err := h.Queries.GetPartCollection(r.Context(), dbgen.GetPartCollectionParams{
-		ID: collectionID, UserID: userID, TeamID: teamID,
+		ID: collectionID, UserID: actor.ID, TeamID: teamID,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -120,34 +194,59 @@ func (h *Handler) requireCollectionOwned(w http.ResponseWriter, r *http.Request,
 		} else {
 			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		}
-		return dbgen.PartCollection{}, false
+		return dbgen.GetPartCollectionRow{}, false
 	}
 	return c, true
 }
 
-// publishCollectionChanged notifies the owner's OTHER devices/tabs. Collections
-// are private, so the event targets the owner only (TargetUserID delivers to
-// every subscription of that user and nobody else) — unlike publishEvent, which
-// would skip the actor and broadcast to teammates who can't see the list.
-func (h *Handler) publishCollectionChanged(r *http.Request, teamID pgtype.UUID, collectionID string) {
-	d, _ := json.Marshal(map[string]string{"collection_id": collectionID})
-	h.Worker.Publish(worker.Event{
-		Type:         "collection_changed",
-		TeamID:       teamID.String(),
-		TargetUserID: userIDFromContext(r),
-		Data:         d,
-	})
+// requireCollectionVisible is loadVisibleCollection for the desktop routes,
+// which carry the id in {collectionId}.
+func (h *Handler) requireCollectionVisible(w http.ResponseWriter, r *http.Request, actor collectionActor, teamID pgtype.UUID) (dbgen.GetPartCollectionRow, bool) {
+	return h.loadVisibleCollection(w, r, chi.URLParam(r, "collectionId"), actor, teamID)
+}
+
+// requireCollectionManage gates the owner verbs. The list is visible (the
+// caller loaded it), so refusing is a 403 rather than a 404.
+func requireCollectionManage(w http.ResponseWriter, c dbgen.GetPartCollectionRow, actor collectionActor) bool {
+	if !actor.canManage(c) {
+		writeError(w, http.StatusForbidden, "only the list's owner can rename, archive, share or delete it", "FORBIDDEN")
+		return false
+	}
+	return true
+}
+
+// publishCollectionChanged tells every view of the list to refetch. Routing
+// follows visibility:
+//   - a private list targets its owner only (TargetUserID reaches every tab
+//     and the paired phone of that user and nobody else), so teammates never
+//     learn of it;
+//   - a shared list — or one that just stopped being shared, whose teammates
+//     must drop it — goes to the whole team, actor included: the actor's
+//     other devices need it, and unlike publishEvent there is no point skipping
+//     the acting tab (it refetches what it already invalidated).
+func (h *Handler) publishCollectionChanged(r *http.Request, teamID pgtype.UUID, collectionID pgtype.UUID, teamWide bool) {
+	d, _ := json.Marshal(map[string]string{"collection_id": collectionID.String()})
+	ev := worker.Event{
+		Type:   "collection_changed",
+		TeamID: teamID.String(),
+		Data:   d,
+	}
+	if !teamWide {
+		ev.TargetUserID = userIDFromContext(r)
+	}
+	h.Worker.Publish(ev)
 }
 
 // ListCollections handles GET /api/v1/teams/{teamId}/collections
-// Query params: archived=true to include archived lists.
+// Query params: archived=true to include archived lists. Returns the actor's
+// own lists and teammates' shared lists; `is_owner` splits them.
 func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
 	rows, err := h.Queries.ListPartCollections(r.Context(), dbgen.ListPartCollectionsParams{
-		UserID:          userID,
+		UserID:          actor.ID,
 		TeamID:          teamID,
 		IncludeArchived: r.URL.Query().Get("archived") == "true",
 	})
@@ -157,18 +256,16 @@ func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := make([]collectionResponse, 0, len(rows))
 	for _, c := range rows {
-		resp = append(resp, collectionResponse{
-			ID:                c.ID.String(),
-			Name:              c.Name,
-			Archived:          c.Archived,
-			CollectCaptureQty: c.CollectCaptureQty,
-			CreatedAt:         c.CreatedAt.Time.UTC().Format(time.RFC3339),
-			UpdatedAt:         c.UpdatedAt.Time.UTC().Format(time.RFC3339),
-			ItemCount:         c.ItemCount,
-			TotalQuantity:     c.TotalQuantity,
-			UnquantifiedCount: c.UnquantifiedCount,
-			CheckedCount:      c.CheckedCount,
-		})
+		cr := collectionRowToResponse(dbgen.GetPartCollectionRow{
+			ID: c.ID, UserID: c.UserID, Name: c.Name, Archived: c.Archived,
+			Shared: c.Shared, CollectCaptureQty: c.CollectCaptureQty,
+			CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, OwnerName: c.OwnerName,
+		}, actor)
+		cr.ItemCount = c.ItemCount
+		cr.TotalQuantity = c.TotalQuantity
+		cr.UnquantifiedCount = c.UnquantifiedCount
+		cr.CheckedCount = c.CheckedCount
+		resp = append(resp, cr)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"collections": resp})
 }
@@ -176,7 +273,7 @@ func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
 // CreateCollection handles POST /api/v1/teams/{teamId}/collections
 // Body: {name?} — blank name gets an auto-name ("Untitled list — Jul 17").
 func (h *Handler) CreateCollection(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
@@ -191,24 +288,28 @@ func (h *Handler) CreateCollection(w http.ResponseWriter, r *http.Request) {
 		body.Name = "Untitled list — " + time.Now().Format("Jan 2")
 	}
 	c, err := h.Queries.CreatePartCollection(r.Context(), dbgen.CreatePartCollectionParams{
-		UserID: userID, TeamID: teamID, Name: body.Name,
+		UserID: actor.ID, TeamID: teamID, Name: body.Name,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
-	writeJSON(w, http.StatusCreated, collectionToResponse(c))
+	// A new list is always private; sharing is a deliberate second step.
+	h.publishCollectionChanged(r, teamID, c.ID, false)
+	u := middleware.UserFromContext(r.Context())
+	writeJSON(w, http.StatusCreated, collectionRowToResponse(withCollectionUpdate(dbgen.GetPartCollectionRow{
+		ID: c.ID, UserID: c.UserID, TeamID: c.TeamID, CreatedAt: c.CreatedAt, OwnerName: u.DisplayName,
+	}, c), actor))
 }
 
 // GetCollection handles GET /api/v1/teams/{teamId}/collections/{collectionId}
 // Returns the collection plus its items in insertion order.
 func (h *Handler) GetCollection(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -249,9 +350,11 @@ func (h *Handler) GetCollection(w http.ResponseWriter, r *http.Request) {
 		}
 		itemsResp = append(itemsResp, resp)
 	}
-	resp := collectionToResponse(c)
+	resp := collectionRowToResponse(c, actor)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": resp.ID, "name": resp.Name, "archived": resp.Archived,
+		"shared": resp.Shared, "owner_id": resp.OwnerID, "owner_name": resp.OwnerName,
+		"is_owner": resp.IsOwner, "can_manage": resp.CanManage,
 		"collect_capture_qty": resp.CollectCaptureQty,
 		"created_at":          resp.CreatedAt, "updated_at": resp.UpdatedAt,
 		"items": itemsResp,
@@ -259,19 +362,22 @@ func (h *Handler) GetCollection(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpdateCollection handles PATCH /api/v1/teams/{teamId}/collections/{collectionId}
-// Body: {name?, archived?, collect_capture_qty?} — all optional.
+// Body: {name?, archived?, shared?, collect_capture_qty?} — all optional.
+// name/archived/shared are owner verbs (403 for anyone else who can see the
+// list); collect_capture_qty alone is open to anyone who may edit items.
 func (h *Handler) UpdateCollection(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
 	var body struct {
 		Name              *string `json:"name"`
 		Archived          *bool   `json:"archived"`
+		Shared            *bool   `json:"shared"`
 		CollectCaptureQty *bool   `json:"collect_capture_qty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -282,39 +388,69 @@ func (h *Handler) UpdateCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name must not be empty", "BAD_REQUEST")
 		return
 	}
-	updated, err := h.Queries.UpdatePartCollection(r.Context(), dbgen.UpdatePartCollectionParams{
-		ID: c.ID, UserID: userID, TeamID: teamID,
-		Name:              body.Name,
-		Archived:          body.Archived,
-		CollectCaptureQty: body.CollectCaptureQty,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+
+	var updated dbgen.PartCollection
+	var err error
+	switch {
+	case body.Name != nil || body.Archived != nil || body.Shared != nil:
+		if !requireCollectionManage(w, c, actor) {
+			return
+		}
+		updated, err = h.Queries.UpdatePartCollection(r.Context(), dbgen.UpdatePartCollectionParams{
+			ID: c.ID, TeamID: teamID, ActorID: actor.ID, AsAdmin: actor.IsAdmin,
+			Name:              body.Name,
+			Archived:          body.Archived,
+			Shared:            body.Shared,
+			CollectCaptureQty: body.CollectCaptureQty,
+		})
+	case body.CollectCaptureQty != nil:
+		updated, err = h.Queries.SetPartCollectionCaptureQty(r.Context(), dbgen.SetPartCollectionCaptureQtyParams{
+			ID: c.ID, TeamID: teamID, ActorID: actor.ID,
+			CollectCaptureQty: body.CollectCaptureQty,
+		})
+	default:
+		// Nothing to change.
+		writeJSON(w, http.StatusOK, collectionRowToResponse(c, actor))
 		return
 	}
-	h.publishCollectionChanged(r, teamID, updated.ID.String())
-	writeJSON(w, http.StatusOK, collectionToResponse(updated))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Lost a race with an unshare/delete between load and write.
+			writeError(w, http.StatusNotFound, "collection not found", "NOT_FOUND")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		}
+		return
+	}
+	// Team-wide if it is shared now OR was until this write (an unshare must
+	// reach the teammates whose views have to drop it).
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared || updated.Shared)
+	writeJSON(w, http.StatusOK, collectionRowToResponse(withCollectionUpdate(c, updated), actor))
 }
 
 // DeleteCollection handles DELETE /api/v1/teams/{teamId}/collections/{collectionId}
-// Hard delete — lists are private scratch data with no audit value. Archive
-// (PATCH archived=true) is the soft path the UI prefers.
+// Hard delete — lists are scratch data with no audit value. Archive
+// (PATCH archived=true) is the soft path the UI prefers. Owner verb (403 for
+// teammates on a shared list).
 func (h *Handler) DeleteCollection(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
+		return
+	}
+	if !requireCollectionManage(w, c, actor) {
 		return
 	}
 	if _, err := h.Queries.DeletePartCollection(r.Context(), dbgen.DeletePartCollectionParams{
-		ID: c.ID, UserID: userID, TeamID: teamID,
+		ID: c.ID, TeamID: teamID, ActorID: actor.ID, AsAdmin: actor.IsAdmin,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -322,11 +458,11 @@ func (h *Handler) DeleteCollection(w http.ResponseWriter, r *http.Request) {
 // Body: {part_id, quantity?, note?}. Adding an existing part merges: a carried
 // quantity sums onto the row, a bare add leaves the stored quantity untouched.
 func (h *Handler) AddCollectionItem(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -368,8 +504,8 @@ func (h *Handler) AddCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
-	writeJSON(w, http.StatusCreated, collectionItemMutationResponse(item.ID, item.PartID, item.Quantity, item.Note, item.CheckedAt))
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
+	writeJSON(w, http.StatusCreated, collectionItemMutationResponse(item.ID, item.PartID, item.Quantity, item.Note, item.CheckedAt, item.CheckedBy))
 }
 
 // BulkAddCollectionItems handles POST /api/v1/teams/{teamId}/collections/{collectionId}/items/bulk
@@ -377,11 +513,11 @@ func (h *Handler) AddCollectionItem(w http.ResponseWriter, r *http.Request) {
 // collection merge rule in one transaction — the batch counterpart of
 // AddCollectionItem, used by "Add from cart" (and later builds/orders).
 func (h *Handler) BulkAddCollectionItems(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -453,7 +589,7 @@ func (h *Handler) BulkAddCollectionItems(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	writeJSON(w, http.StatusOK, map[string]any{"added": len(parsed)})
 }
 
@@ -470,11 +606,11 @@ const maxSearchAddToCollection = 2000
 // to the user's whole search across all pages, not just the visible page.
 // Returns {added, matched}, or 400 if the match set exceeds the cap.
 func (h *Handler) AddSearchResultsToCollection(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -546,7 +682,7 @@ func (h *Handler) AddSearchResultsToCollection(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	writeJSON(w, http.StatusOK, map[string]any{"added": len(partIDs), "matched": len(partIDs)})
 }
 
@@ -556,11 +692,11 @@ func (h *Handler) AddSearchResultsToCollection(w http.ResponseWriter, r *http.Re
 // is untouched. `checked` is a plain bool (the selection has no third state);
 // the timestamp behind it is the server's.
 func (h *Handler) UpdateCollectionItem(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -579,7 +715,7 @@ func (h *Handler) UpdateCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
 		return
 	}
-	params := dbgen.UpdatePartCollectionItemParams{ID: itemID, CollectionID: c.ID}
+	params := dbgen.UpdatePartCollectionItemParams{ID: itemID, CollectionID: c.ID, ActorID: actor.ID}
 	if body.Quantity != nil {
 		params.SetQuantity = true
 		if err := json.Unmarshal(body.Quantity, &params.Quantity); err != nil {
@@ -616,8 +752,8 @@ func (h *Handler) UpdateCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
-	writeJSON(w, http.StatusOK, collectionItemMutationResponse(item.ID, item.PartID, item.Quantity, item.Note, item.CheckedAt))
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
+	writeJSON(w, http.StatusOK, collectionItemMutationResponse(item.ID, item.PartID, item.Quantity, item.Note, item.CheckedAt, item.CheckedBy))
 }
 
 // ClearCollectionItems handles DELETE /api/v1/teams/{teamId}/collections/{collectionId}/items
@@ -626,11 +762,11 @@ func (h *Handler) UpdateCollectionItem(w http.ResponseWriter, r *http.Request) {
 // delete to those rows — the selection-scoped "Delete selected" verb. An absent
 // body clears everything.
 func (h *Handler) ClearCollectionItems(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -669,17 +805,17 @@ func (h *Handler) ClearCollectionItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": n})
 }
 
 // DeleteCollectionItem handles DELETE /api/v1/teams/{teamId}/collections/{collectionId}/items/{itemId}
 func (h *Handler) DeleteCollectionItem(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -703,7 +839,7 @@ func (h *Handler) DeleteCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -731,11 +867,11 @@ func parseCollectionItemIDs(w http.ResponseWriter, ids []string) ([]pgtype.UUID,
 // This is a persisted selection rather than a transient client one, because
 // the phone's pick mode writes it from another device — see the migration.
 func (h *Handler) SetCollectionItemsChecked(w http.ResponseWriter, r *http.Request) {
-	userID, teamID, ok := collectionScope(w, r)
+	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
-	c, ok := h.requireCollectionOwned(w, r, userID, teamID)
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
 	if !ok {
 		return
 	}
@@ -769,6 +905,7 @@ func (h *Handler) SetCollectionItemsChecked(w http.ResponseWriter, r *http.Reque
 		Op:           body.Op,
 		ItemIds:      itemIDs,
 		Checked:      body.Checked,
+		ActorID:      actor.ID,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
@@ -782,7 +919,7 @@ func (h *Handler) SetCollectionItemsChecked(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.publishCollectionChanged(r, teamID, c.ID.String())
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"item_count":    tally.ItemCount,
 		"checked_count": tally.CheckedCount,

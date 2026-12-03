@@ -229,7 +229,7 @@
         >
           <div class="min-w-0">
             <p class="font-medium truncate">{l.name}</p>
-            <p class="text-xs text-zinc-400">{l.item_count} part{l.item_count === 1 ? '' : 's'}</p>
+            <p class="text-xs text-zinc-400">{#if !l.is_owner}{l.owner_name} · {:else if l.shared}shared · {/if}{l.item_count} part{l.item_count === 1 ? '' : 's'}</p>
           </div>
         </button>
       {:else}

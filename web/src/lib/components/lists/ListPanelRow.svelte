@@ -1,8 +1,10 @@
 <script lang="ts">
   import { X, StickyNote } from 'lucide-svelte';
   import PartCell from '$lib/components/parts/PartCell.svelte';
+  import UserRef from '$lib/components/objectref/UserRef.svelte';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import type { CollectionItem } from '$lib/api/collections.js';
+  import { formatAbsolute, formatRelative } from '$lib/utils/date.js';
 
   // One list row: selection checkbox, two-line part cell, inline-editable
   // quantity and note, delete. Quantity NULL renders as a warning "—" —
@@ -13,9 +15,15 @@
     onupdate,
     ondelete,
     oncheck,
+    showChecker = false,
   }: {
     teamId: string;
     item: CollectionItem;
+    /**
+     * Say who ticked the row. Off on a private list where every tick is the
+     * owner's own — there it would only be noise.
+     */
+    showChecker?: boolean;
     onupdate: (itemId: string, body: { quantity?: number | null; note?: string | null }) => Promise<void>;
     ondelete: (itemId: string) => Promise<void>;
     /** `range` is set when the user shift-clicked (select through from the last click). */
@@ -150,5 +158,15 @@
     >
       {item.note}
     </button>
+  {/if}
+
+  {#if showChecker && checked && item.checked_by_name}
+    <div
+      class="mt-0.5 ml-6 px-1.5 text-[10.5px] text-muted-foreground"
+      title="Checked by {item.checked_by_name} · {formatAbsolute(item.checked_at)}"
+    >
+      <UserRef name={item.checked_by_name} seed={item.checked_by} />
+      · {formatRelative(item.checked_at)}
+    </div>
   {/if}
 </div>

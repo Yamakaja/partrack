@@ -450,6 +450,10 @@ export interface ScanCollection {
   /** Rows already ticked — the pick run's progress, and its resume point. */
   checked_count: number;
   updated_at: string;
+  /** Shared with the team; `is_owner` false means it is a teammate's list. */
+  shared: boolean;
+  is_owner: boolean;
+  owner_name: string;
 }
 
 export interface CollectTally {
@@ -514,6 +518,9 @@ export interface ScanCollectionItem {
   quantity: number | null;
   note: string | null;
   checked_at: string | null;
+  /** Who ticked it — on a shared list, possibly a teammate. */
+  checked_by: string | null;
+  checked_by_name: string | null;
   mpn: string | null;
   description: string;
   quantity_on_hand: number | null;
@@ -522,7 +529,15 @@ export interface ScanCollectionItem {
 
 export function listScanCollectionItems(
   collectionId: string,
-): Promise<{ name: string; items: ScanCollectionItem[] }> {
+): Promise<{
+  name: string;
+  items: ScanCollectionItem[];
+  shared: boolean;
+  is_owner: boolean;
+  owner_name: string;
+  /** The phone user's own id — to tell their ticks from teammates'. */
+  viewer_id: string;
+}> {
   return scanRequest('GET', `/api/v1/scan/collections/${collectionId}/items`);
 }
 
@@ -543,6 +558,9 @@ export type PickScanResponse =
       quantity?: number | null;
       note?: string | null;
       checked_at: string | null;
+      checked_by?: string | null;
+      /** Set on already_checked: who found this part first. */
+      checked_by_name?: string | null;
       tally: PickTally;
     }
   | { status: 'unchecked'; item_id: string; checked_at: string | null; tally: PickTally }

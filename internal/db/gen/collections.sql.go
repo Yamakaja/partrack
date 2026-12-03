@@ -29,7 +29,7 @@ const createPartCollection = `-- name: CreatePartCollection :one
 
 INSERT INTO part_collections (user_id, team_id, name)
 VALUES ($1, $2, $3)
-RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at
+RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at, shared
 `
 
 type CreatePartCollectionParams struct {
@@ -38,9 +38,12 @@ type CreatePartCollectionParams struct {
 	Name   string      `json:"name"`
 }
 
-// Part collections ("Lists"): user-private bags of parts. Every query that
-// addresses a collection filters by owner (user_id + team_id) so cross-user
-// access fails at the data layer (ErrNoRows -> 404), never in handler logic.
+// Part collections ("Lists"): bags of parts owned by one user within a team,
+// optionally shared with the whole team. Every query that addresses a
+// collection carries the visibility rule — team_id plus (owner OR shared) — so
+// another user's private list fails at the data layer (ErrNoRows -> 404), never
+// in handler logic. Owner-only verbs (rename / archive / share / delete)
+// narrow that further to (owner OR shared-and-admin) in the same WHERE.
 func (q *Queries) CreatePartCollection(ctx context.Context, arg CreatePartCollectionParams) (PartCollection, error) {
 	row := q.db.QueryRow(ctx, createPartCollection, arg.UserID, arg.TeamID, arg.Name)
 	var i PartCollection
@@ -53,23 +56,32 @@ func (q *Queries) CreatePartCollection(ctx context.Context, arg CreatePartCollec
 		&i.CollectCaptureQty,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Shared,
 	)
 	return i, err
 }
 
 const deletePartCollection = `-- name: DeletePartCollection :execrows
 DELETE FROM part_collections
-WHERE id = $1 AND user_id = $2 AND team_id = $3
+WHERE id = $1
+  AND team_id = $2
+  AND (user_id = $3 OR (shared AND $4::bool))
 `
 
 type DeletePartCollectionParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
-	TeamID pgtype.UUID `json:"team_id"`
+	ID      pgtype.UUID `json:"id"`
+	TeamID  pgtype.UUID `json:"team_id"`
+	ActorID pgtype.UUID `json:"actor_id"`
+	AsAdmin bool        `json:"as_admin"`
 }
 
 func (q *Queries) DeletePartCollection(ctx context.Context, arg DeletePartCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePartCollection, arg.ID, arg.UserID, arg.TeamID)
+	result, err := q.db.Exec(ctx, deletePartCollection,
+		arg.ID,
+		arg.TeamID,
+		arg.ActorID,
+		arg.AsAdmin,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -115,37 +127,60 @@ func (q *Queries) DeletePartCollectionItemsByIDs(ctx context.Context, arg Delete
 }
 
 const getPartCollection = `-- name: GetPartCollection :one
-SELECT id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at
-FROM part_collections
-WHERE id = $1 AND user_id = $2 AND team_id = $3
+SELECT pc.id, pc.user_id, pc.team_id, pc.name, pc.archived, pc.shared,
+       pc.collect_capture_qty, pc.created_at, pc.updated_at,
+       u.display_name AS owner_name
+FROM part_collections pc
+JOIN users u ON u.id = pc.user_id
+WHERE pc.id = $1
+  AND pc.team_id = $2
+  AND (pc.user_id = $3 OR pc.shared)
 `
 
 type GetPartCollectionParams struct {
 	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
 	TeamID pgtype.UUID `json:"team_id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
-func (q *Queries) GetPartCollection(ctx context.Context, arg GetPartCollectionParams) (PartCollection, error) {
-	row := q.db.QueryRow(ctx, getPartCollection, arg.ID, arg.UserID, arg.TeamID)
-	var i PartCollection
+type GetPartCollectionRow struct {
+	ID                pgtype.UUID        `json:"id"`
+	UserID            pgtype.UUID        `json:"user_id"`
+	TeamID            pgtype.UUID        `json:"team_id"`
+	Name              string             `json:"name"`
+	Archived          bool               `json:"archived"`
+	Shared            bool               `json:"shared"`
+	CollectCaptureQty *bool              `json:"collect_capture_qty"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	OwnerName         string             `json:"owner_name"`
+}
+
+// Load one list iff the user may see it: their own, or a shared one in the team.
+func (q *Queries) GetPartCollection(ctx context.Context, arg GetPartCollectionParams) (GetPartCollectionRow, error) {
+	row := q.db.QueryRow(ctx, getPartCollection, arg.ID, arg.TeamID, arg.UserID)
+	var i GetPartCollectionRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.TeamID,
 		&i.Name,
 		&i.Archived,
+		&i.Shared,
 		&i.CollectCaptureQty,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerName,
 	)
 	return i, err
 }
 
 const getPartCollectionItemByPart = `-- name: GetPartCollectionItemByPart :one
-SELECT id, collection_id, part_id, quantity, note, checked_at
-FROM part_collection_items
-WHERE collection_id = $1 AND part_id = $2
+SELECT pci.id, pci.collection_id, pci.part_id, pci.quantity, pci.note,
+       pci.checked_at, pci.checked_by, cu.display_name AS checked_by_name
+FROM part_collection_items pci
+LEFT JOIN users cu ON cu.id = pci.checked_by
+WHERE pci.collection_id = $1 AND pci.part_id = $2
 `
 
 type GetPartCollectionItemByPartParams struct {
@@ -153,12 +188,23 @@ type GetPartCollectionItemByPartParams struct {
 	PartID       pgtype.UUID `json:"part_id"`
 }
 
-// Pick mode's membership test: is the scanned part on this list, and is it
-// already checked? (The uniqueness of (collection_id, part_id) makes this the
-// row the scan would tick.)
-func (q *Queries) GetPartCollectionItemByPart(ctx context.Context, arg GetPartCollectionItemByPartParams) (PartCollectionItem, error) {
+type GetPartCollectionItemByPartRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	CollectionID  pgtype.UUID        `json:"collection_id"`
+	PartID        pgtype.UUID        `json:"part_id"`
+	Quantity      *int32             `json:"quantity"`
+	Note          *string            `json:"note"`
+	CheckedAt     pgtype.Timestamptz `json:"checked_at"`
+	CheckedBy     pgtype.UUID        `json:"checked_by"`
+	CheckedByName *string            `json:"checked_by_name"`
+}
+
+// Pick's fallback after a tick wrote nothing: is the part on the list at all
+// (already_checked, and by whom) or not (not_on_list)? The uniqueness of
+// (collection_id, part_id) makes this the row the scan would have ticked.
+func (q *Queries) GetPartCollectionItemByPart(ctx context.Context, arg GetPartCollectionItemByPartParams) (GetPartCollectionItemByPartRow, error) {
 	row := q.db.QueryRow(ctx, getPartCollectionItemByPart, arg.CollectionID, arg.PartID)
-	var i PartCollectionItem
+	var i GetPartCollectionItemByPartRow
 	err := row.Scan(
 		&i.ID,
 		&i.CollectionID,
@@ -166,6 +212,8 @@ func (q *Queries) GetPartCollectionItemByPart(ctx context.Context, arg GetPartCo
 		&i.Quantity,
 		&i.Note,
 		&i.CheckedAt,
+		&i.CheckedBy,
+		&i.CheckedByName,
 	)
 	return i, err
 }
@@ -201,11 +249,13 @@ func (q *Queries) GetPartCollectionTally(ctx context.Context, collectionID pgtyp
 
 const listPartCollectionItems = `-- name: ListPartCollectionItems :many
 SELECT pci.id, pci.part_id, pci.quantity, pci.note, pci.checked_at,
+       pci.checked_by, cu.display_name AS checked_by_name,
        p.mpn, p.manufacturer, p.lifecycle_status, p.image_url,
        COALESCE(p.short_description, p.description, '') AS part_description,
        ie.quantity_on_hand
 FROM part_collection_items pci
 JOIN parts p ON p.id = pci.part_id
+LEFT JOIN users cu ON cu.id = pci.checked_by
 LEFT JOIN inventory_entries ie
        ON ie.part_id = pci.part_id AND ie.team_id = $1
 WHERE pci.collection_id = $2
@@ -223,6 +273,8 @@ type ListPartCollectionItemsRow struct {
 	Quantity        *int32              `json:"quantity"`
 	Note            *string             `json:"note"`
 	CheckedAt       pgtype.Timestamptz  `json:"checked_at"`
+	CheckedBy       pgtype.UUID         `json:"checked_by"`
+	CheckedByName   *string             `json:"checked_by_name"`
 	Mpn             *string             `json:"mpn"`
 	Manufacturer    *string             `json:"manufacturer"`
 	LifecycleStatus PartLifecycleStatus `json:"lifecycle_status"`
@@ -249,6 +301,8 @@ func (q *Queries) ListPartCollectionItems(ctx context.Context, arg ListPartColle
 			&i.Quantity,
 			&i.Note,
 			&i.CheckedAt,
+			&i.CheckedBy,
+			&i.CheckedByName,
 			&i.Mpn,
 			&i.Manufacturer,
 			&i.LifecycleStatus,
@@ -268,10 +322,12 @@ func (q *Queries) ListPartCollectionItems(ctx context.Context, arg ListPartColle
 
 const listPartCollectionItemsWithStock = `-- name: ListPartCollectionItemsWithStock :many
 SELECT pci.id, pci.part_id, pci.quantity, pci.note, pci.checked_at,
+       pci.checked_by, cu.display_name AS checked_by_name,
        p.mpn, COALESCE(p.short_description, p.description, '') AS part_description,
        ie.quantity_on_hand, ie.storage_location_id, ie.storage_coordinate
 FROM part_collection_items pci
 JOIN parts p ON p.id = pci.part_id
+LEFT JOIN users cu ON cu.id = pci.checked_by
 LEFT JOIN inventory_entries ie
        ON ie.part_id = pci.part_id AND ie.team_id = $1
 WHERE pci.collection_id = $2
@@ -289,6 +345,8 @@ type ListPartCollectionItemsWithStockRow struct {
 	Quantity          *int32             `json:"quantity"`
 	Note              *string            `json:"note"`
 	CheckedAt         pgtype.Timestamptz `json:"checked_at"`
+	CheckedBy         pgtype.UUID        `json:"checked_by"`
+	CheckedByName     *string            `json:"checked_by_name"`
 	Mpn               *string            `json:"mpn"`
 	PartDescription   string             `json:"part_description"`
 	QuantityOnHand    *int32             `json:"quantity_on_hand"`
@@ -314,6 +372,8 @@ func (q *Queries) ListPartCollectionItemsWithStock(ctx context.Context, arg List
 			&i.Quantity,
 			&i.Note,
 			&i.CheckedAt,
+			&i.CheckedBy,
+			&i.CheckedByName,
 			&i.Mpn,
 			&i.PartDescription,
 			&i.QuantityOnHand,
@@ -331,41 +391,50 @@ func (q *Queries) ListPartCollectionItemsWithStock(ctx context.Context, arg List
 }
 
 const listPartCollections = `-- name: ListPartCollections :many
-SELECT pc.id, pc.name, pc.archived, pc.collect_capture_qty, pc.created_at, pc.updated_at,
+SELECT pc.id, pc.user_id, pc.name, pc.archived, pc.shared, pc.collect_capture_qty,
+       pc.created_at, pc.updated_at,
+       u.display_name                                            AS owner_name,
        COUNT(pci.id)::int                                        AS item_count,
        COALESCE(SUM(pci.quantity), 0)::bigint                    AS total_quantity,
        COUNT(pci.id) FILTER (WHERE pci.quantity IS NULL)::int    AS unquantified_count,
        COUNT(pci.id) FILTER (WHERE pci.checked_at IS NOT NULL)::int AS checked_count
 FROM part_collections pc
+JOIN users u ON u.id = pc.user_id
 LEFT JOIN part_collection_items pci ON pci.collection_id = pc.id
-WHERE pc.user_id = $1
-  AND pc.team_id = $2
+WHERE pc.team_id = $1
+  AND (pc.user_id = $2 OR pc.shared)
   AND ($3::bool OR pc.archived = FALSE)
-GROUP BY pc.id
+GROUP BY pc.id, u.display_name
 ORDER BY pc.updated_at DESC
 `
 
 type ListPartCollectionsParams struct {
-	UserID          pgtype.UUID `json:"user_id"`
 	TeamID          pgtype.UUID `json:"team_id"`
+	UserID          pgtype.UUID `json:"user_id"`
 	IncludeArchived bool        `json:"include_archived"`
 }
 
 type ListPartCollectionsRow struct {
 	ID                pgtype.UUID        `json:"id"`
+	UserID            pgtype.UUID        `json:"user_id"`
 	Name              string             `json:"name"`
 	Archived          bool               `json:"archived"`
+	Shared            bool               `json:"shared"`
 	CollectCaptureQty *bool              `json:"collect_capture_qty"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	OwnerName         string             `json:"owner_name"`
 	ItemCount         int32              `json:"item_count"`
 	TotalQuantity     int64              `json:"total_quantity"`
 	UnquantifiedCount int32              `json:"unquantified_count"`
 	CheckedCount      int32              `json:"checked_count"`
 }
 
+// Every list the user can see in the team: their own (private or shared) plus
+// teammates' shared lists. The client splits "My lists" from "Shared with
+// team" on user_id.
 func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectionsParams) ([]ListPartCollectionsRow, error) {
-	rows, err := q.db.Query(ctx, listPartCollections, arg.UserID, arg.TeamID, arg.IncludeArchived)
+	rows, err := q.db.Query(ctx, listPartCollections, arg.TeamID, arg.UserID, arg.IncludeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -375,11 +444,14 @@ func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectio
 		var i ListPartCollectionsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.UserID,
 			&i.Name,
 			&i.Archived,
+			&i.Shared,
 			&i.CollectCaptureQty,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OwnerName,
 			&i.ItemCount,
 			&i.TotalQuantity,
 			&i.UnquantifiedCount,
@@ -395,6 +467,47 @@ func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectio
 	return items, nil
 }
 
+const setPartCollectionCaptureQty = `-- name: SetPartCollectionCaptureQty :one
+UPDATE part_collections
+SET collect_capture_qty = $1,
+    updated_at          = now()
+WHERE id = $2
+  AND team_id = $3
+  AND (user_id = $4 OR shared)
+RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at, shared
+`
+
+type SetPartCollectionCaptureQtyParams struct {
+	CollectCaptureQty *bool       `json:"collect_capture_qty"`
+	ID                pgtype.UUID `json:"id"`
+	TeamID            pgtype.UUID `json:"team_id"`
+	ActorID           pgtype.UUID `json:"actor_id"`
+}
+
+// Scanner Collect's quantity-capture toggle is a working preference of the
+// list, not an owner verb: anyone who may add items may set it.
+func (q *Queries) SetPartCollectionCaptureQty(ctx context.Context, arg SetPartCollectionCaptureQtyParams) (PartCollection, error) {
+	row := q.db.QueryRow(ctx, setPartCollectionCaptureQty,
+		arg.CollectCaptureQty,
+		arg.ID,
+		arg.TeamID,
+		arg.ActorID,
+	)
+	var i PartCollection
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.TeamID,
+		&i.Name,
+		&i.Archived,
+		&i.CollectCaptureQty,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Shared,
+	)
+	return i, err
+}
+
 const setPartCollectionItemsChecked = `-- name: SetPartCollectionItemsChecked :execrows
 UPDATE part_collection_items
 SET checked_at = CASE
@@ -402,14 +515,21 @@ SET checked_at = CASE
         WHEN $1::text = 'invert'                            THEN (CASE WHEN checked_at IS NULL THEN now() ELSE NULL END)
         WHEN $1::text = 'set' AND NOT $2::bool THEN NULL
         ELSE COALESCE(checked_at, now())
+    END,
+    checked_by = CASE
+        WHEN $1::text = 'none'                              THEN NULL
+        WHEN $1::text = 'invert'                            THEN (CASE WHEN checked_at IS NULL THEN $3::uuid ELSE NULL END)
+        WHEN $1::text = 'set' AND NOT $2::bool THEN NULL
+        ELSE (CASE WHEN checked_at IS NULL THEN $3::uuid ELSE checked_by END)
     END
-WHERE collection_id = $3
-  AND ($1::text <> 'set' OR id = ANY($4::uuid[]))
+WHERE collection_id = $4
+  AND ($1::text <> 'set' OR id = ANY($5::uuid[]))
 `
 
 type SetPartCollectionItemsCheckedParams struct {
 	Op           string        `json:"op"`
 	Checked      bool          `json:"checked"`
+	ActorID      pgtype.UUID   `json:"actor_id"`
 	CollectionID pgtype.UUID   `json:"collection_id"`
 	ItemIds      []pgtype.UUID `json:"item_ids"`
 }
@@ -417,11 +537,12 @@ type SetPartCollectionItemsCheckedParams struct {
 // The selection ops behind the header checkbox and its menu. 'all'/'none'/
 // 'invert' sweep the whole collection; 'set' writes @checked to @item_ids only
 // (row toggles and shift-click ranges). Checking preserves an existing
-// checked_at for the same reason UpdatePartCollectionItem does.
+// checked_at (and checked_by) for the same reason UpdatePartCollectionItem does.
 func (q *Queries) SetPartCollectionItemsChecked(ctx context.Context, arg SetPartCollectionItemsCheckedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setPartCollectionItemsChecked,
 		arg.Op,
 		arg.Checked,
+		arg.ActorID,
 		arg.CollectionID,
 		arg.ItemIds,
 	)
@@ -429,6 +550,43 @@ func (q *Queries) SetPartCollectionItemsChecked(ctx context.Context, arg SetPart
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const tickPartCollectionItemByPart = `-- name: TickPartCollectionItemByPart :one
+UPDATE part_collection_items
+SET checked_at = now(),
+    checked_by = $1::uuid
+WHERE collection_id = $2
+  AND part_id = $3
+  AND checked_at IS NULL
+RETURNING id, collection_id, part_id, quantity, note, checked_at, checked_by
+`
+
+type TickPartCollectionItemByPartParams struct {
+	ActorID      pgtype.UUID `json:"actor_id"`
+	CollectionID pgtype.UUID `json:"collection_id"`
+	PartID       pgtype.UUID `json:"part_id"`
+}
+
+// Pick mode's tick, conditional in SQL: it only writes a row that is still
+// unchecked. Two phones scanning duplicate bags at the same moment both race
+// here; the row lock serialises them and the loser re-evaluates the WHERE,
+// finds the row ticked, and gets no row back — so exactly one scan reports
+// `checked` and the other `already_checked`. (A read-then-write would have let
+// both report `checked`.)
+func (q *Queries) TickPartCollectionItemByPart(ctx context.Context, arg TickPartCollectionItemByPartParams) (PartCollectionItem, error) {
+	row := q.db.QueryRow(ctx, tickPartCollectionItemByPart, arg.ActorID, arg.CollectionID, arg.PartID)
+	var i PartCollectionItem
+	err := row.Scan(
+		&i.ID,
+		&i.CollectionID,
+		&i.PartID,
+		&i.Quantity,
+		&i.Note,
+		&i.CheckedAt,
+		&i.CheckedBy,
+	)
+	return i, err
 }
 
 const touchPartCollection = `-- name: TouchPartCollection :exec
@@ -442,31 +600,41 @@ func (q *Queries) TouchPartCollection(ctx context.Context, id pgtype.UUID) error
 
 const updatePartCollection = `-- name: UpdatePartCollection :one
 UPDATE part_collections
-SET name                = COALESCE($4, name),
-    archived            = COALESCE($5, archived),
-    collect_capture_qty = COALESCE($6, collect_capture_qty),
+SET name                = COALESCE($1, name),
+    archived            = COALESCE($2, archived),
+    shared              = COALESCE($3, shared),
+    collect_capture_qty = COALESCE($4, collect_capture_qty),
     updated_at          = now()
-WHERE id = $1 AND user_id = $2 AND team_id = $3
-RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at
+WHERE id = $5
+  AND team_id = $6
+  AND (user_id = $7 OR (shared AND $8::bool))
+RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at, shared
 `
 
 type UpdatePartCollectionParams struct {
-	ID                pgtype.UUID `json:"id"`
-	UserID            pgtype.UUID `json:"user_id"`
-	TeamID            pgtype.UUID `json:"team_id"`
 	Name              *string     `json:"name"`
 	Archived          *bool       `json:"archived"`
+	Shared            *bool       `json:"shared"`
 	CollectCaptureQty *bool       `json:"collect_capture_qty"`
+	ID                pgtype.UUID `json:"id"`
+	TeamID            pgtype.UUID `json:"team_id"`
+	ActorID           pgtype.UUID `json:"actor_id"`
+	AsAdmin           bool        `json:"as_admin"`
 }
 
+// The owner's verbs: rename, archive, share/unshare (and the capture toggle
+// alongside them). A global admin may manage a *shared* list it does not own;
+// nobody but the owner ever reaches a private one.
 func (q *Queries) UpdatePartCollection(ctx context.Context, arg UpdatePartCollectionParams) (PartCollection, error) {
 	row := q.db.QueryRow(ctx, updatePartCollection,
-		arg.ID,
-		arg.UserID,
-		arg.TeamID,
 		arg.Name,
 		arg.Archived,
+		arg.Shared,
 		arg.CollectCaptureQty,
+		arg.ID,
+		arg.TeamID,
+		arg.ActorID,
+		arg.AsAdmin,
 	)
 	var i PartCollection
 	err := row.Scan(
@@ -478,6 +646,7 @@ func (q *Queries) UpdatePartCollection(ctx context.Context, arg UpdatePartCollec
 		&i.CollectCaptureQty,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Shared,
 	)
 	return i, err
 }
@@ -486,15 +655,21 @@ const updatePartCollectionItem = `-- name: UpdatePartCollectionItem :one
 UPDATE part_collection_items
 SET quantity   = CASE WHEN $3::bool THEN $4 ELSE quantity END,
     note       = CASE WHEN $5::bool THEN $6 ELSE note END,
-    -- Checking an already-checked row keeps the original timestamp, so a
-    -- redundant write never reorders "most recently checked".
+    -- Checking an already-checked row keeps the original timestamp and
+    -- author, so a redundant write never reorders "most recently checked" nor
+    -- steals a teammate's tick. (SET expressions see the pre-update row.)
     checked_at = CASE
         WHEN NOT $7::bool THEN checked_at
         WHEN $8::bool         THEN COALESCE(checked_at, now())
         ELSE NULL
+    END,
+    checked_by = CASE
+        WHEN NOT $7::bool THEN checked_by
+        WHEN $8::bool         THEN (CASE WHEN checked_at IS NULL THEN $9::uuid ELSE checked_by END)
+        ELSE NULL
     END
 WHERE id = $1 AND collection_id = $2
-RETURNING id, collection_id, part_id, quantity, note, checked_at
+RETURNING id, collection_id, part_id, quantity, note, checked_at, checked_by
 `
 
 type UpdatePartCollectionItemParams struct {
@@ -506,6 +681,7 @@ type UpdatePartCollectionItemParams struct {
 	Note         *string     `json:"note"`
 	SetChecked   bool        `json:"set_checked"`
 	Checked      bool        `json:"checked"`
+	ActorID      pgtype.UUID `json:"actor_id"`
 }
 
 // Set-style item edit: explicit flags so quantity/note can be cleared to NULL
@@ -520,6 +696,7 @@ func (q *Queries) UpdatePartCollectionItem(ctx context.Context, arg UpdatePartCo
 		arg.Note,
 		arg.SetChecked,
 		arg.Checked,
+		arg.ActorID,
 	)
 	var i PartCollectionItem
 	err := row.Scan(
@@ -529,6 +706,7 @@ func (q *Queries) UpdatePartCollectionItem(ctx context.Context, arg UpdatePartCo
 		&i.Quantity,
 		&i.Note,
 		&i.CheckedAt,
+		&i.CheckedBy,
 	)
 	return i, err
 }
@@ -542,7 +720,7 @@ SET quantity = CASE
         ELSE COALESCE(part_collection_items.quantity, 0) + EXCLUDED.quantity
     END,
     note = COALESCE(EXCLUDED.note, part_collection_items.note)
-RETURNING id, collection_id, part_id, quantity, note, checked_at
+RETURNING id, collection_id, part_id, quantity, note, checked_at, checked_by
 `
 
 type UpsertPartCollectionItemParams struct {
@@ -570,6 +748,7 @@ func (q *Queries) UpsertPartCollectionItem(ctx context.Context, arg UpsertPartCo
 		&i.Quantity,
 		&i.Note,
 		&i.CheckedAt,
+		&i.CheckedBy,
 	)
 	return i, err
 }

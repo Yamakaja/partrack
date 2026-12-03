@@ -436,8 +436,9 @@ func (h *Handler) PushScanContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Collection context: collections are private, so the push must target the
-	// owner's OWN phone (the phone couldn't read a foreign list anyway).
+	// Collection context: the push must target the actor's OWN phone, and the
+	// list must be one the actor can see (their own, or shared with the team) —
+	// the phone reads it with the same visibility rule.
 	if body.CollectionID != "" {
 		var userID pgtype.UUID
 		if err := userID.Scan(userIDFromContext(r)); err != nil {
@@ -595,6 +596,12 @@ func (h *Handler) StreamScanSession(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
 
+	// Team events the phone acts on ride this stream too (see phoneStreamEvent).
+	// Subscribing as the session's user means the hub's routing — private list
+	// → owner only, shared list → whole team — already decides who hears what.
+	teamEvents, unsubscribe := h.Worker.Subscribe(sess.TeamID.String(), sess.UserID.String())
+	defer unsubscribe()
+
 	for {
 		select {
 		case <-r.Context().Done():
@@ -605,6 +612,14 @@ func (h *Handler) StreamScanSession(w http.ResponseWriter, r *http.Request) {
 			}
 			fmt.Fprintf(w, "data: %s\n\n", msg) //nolint:errcheck
 			flusher.Flush()
+		case ev, open := <-teamEvents:
+			if !open {
+				return
+			}
+			if msg, ok := phoneStreamEvent(ev); ok {
+				fmt.Fprintf(w, "data: %s\n\n", msg) //nolint:errcheck
+				flusher.Flush()
+			}
 		case <-ticker.C:
 			fmt.Fprintf(w, ": ping\n\n") //nolint:errcheck
 			flusher.Flush()

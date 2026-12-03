@@ -18,6 +18,7 @@
   import BuildKitting from '$lib/components/mobile-scanner/BuildKitting.svelte';
   import CollectParts from '$lib/components/mobile-scanner/CollectParts.svelte';
   import FilterParts from '$lib/components/mobile-scanner/FilterParts.svelte';
+  import { noteCollectionChanged } from '$lib/components/mobile-scanner/collectionChanges.svelte.js';
 
   // ── Auth ──────────────────────────────────────────────────────────────────
 
@@ -202,11 +203,18 @@
 
     const es = new EventSource(`/api/v1/scan/stream?ticket=${encodeURIComponent(ticket)}`);
     phoneES = es;
-    es.onopen = () => { reconnectAttempts = 0; };
+    es.onopen = () => {
+      // Any list change made while the stream was down was missed — let the
+      // list views refetch once.
+      if (reconnectAttempts > 0) noteCollectionChanged(null);
+      reconnectAttempts = 0;
+    };
     es.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data) as Record<string, unknown>;
-        if (msg.type === 'scan_context_changed') {
+        if (msg.type === 'collection_changed') {
+          noteCollectionChanged((msg.collection_id as string | undefined) ?? null);
+        } else if (msg.type === 'scan_context_changed') {
           if (msg.context_type === 'kitting') {
             const ksId = msg.context_kitting_session_id as string | undefined;
             const ref = (msg.context_build_ref as string) ?? '';

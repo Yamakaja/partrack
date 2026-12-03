@@ -1,8 +1,24 @@
 import { request } from './client.js';
 
-// Part collections ("Lists"): user-private bags of parts within a team.
+// Part collections ("Lists"): bags of parts within a team, private to their
+// owner unless shared with the team (one switch, owner-controlled).
 
-export interface PartCollectionSummary {
+/** Ownership and sharing facts every list representation carries. */
+export interface CollectionSharing {
+  /** Shared with the whole team (any member may tick and edit items). */
+  shared: boolean;
+  owner_id: string;
+  owner_name: string;
+  /** The acting user owns the list. */
+  is_owner: boolean;
+  /**
+   * May rename, archive, share/unshare and delete: the owner, or a global
+   * admin on a shared list.
+   */
+  can_manage: boolean;
+}
+
+export interface PartCollectionSummary extends CollectionSharing {
   id: string;
   name: string;
   archived: boolean;
@@ -32,9 +48,12 @@ export interface CollectionItem {
    * client, because the phone's pick mode writes it from another device.
    */
   checked_at: string | null;
+  /** Who ticked the row (null when unchecked or unknown). */
+  checked_by: string | null;
+  checked_by_name: string | null;
 }
 
-export interface CollectionDetail {
+export interface CollectionDetail extends CollectionSharing {
   id: string;
   name: string;
   archived: boolean;
@@ -62,7 +81,7 @@ export function getCollection(teamId: string, collectionId: string) {
 export function updateCollection(
   teamId: string,
   collectionId: string,
-  body: { name?: string; archived?: boolean; collect_capture_qty?: boolean },
+  body: { name?: string; archived?: boolean; shared?: boolean; collect_capture_qty?: boolean },
 ) {
   return request<PartCollectionSummary>('PATCH', `/api/v1/teams/${teamId}/collections/${collectionId}`, body);
 }
@@ -97,6 +116,7 @@ export interface CollectionItemEcho {
   quantity: number | null;
   note: string | null;
   checked_at: string | null;
+  checked_by: string | null;
 }
 
 // quantity/note use set-if-present semantics: pass null to clear, omit to leave.

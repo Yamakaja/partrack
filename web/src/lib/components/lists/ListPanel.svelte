@@ -4,12 +4,13 @@
   import {
     ChevronDown, ChevronUp, ClipboardList, Ellipsis, Pencil, Plus, ShoppingCart,
     ArrowDownToLine, PackageMinus, ScanBarcode, Copy, Eraser, Download, MapPin,
-    Hammer, Package, FileText, Box, TrendingDown, Layers, Cpu, Search, ListChecks,
+    Hammer, Package, FileText, Box, TrendingDown, Layers, Cpu, Search, ListChecks, Users,
   } from 'lucide-svelte';
   import { request } from '$lib/api/client.js';
   import { scanSessionStore } from '$lib/stores/scanSession.svelte.js';
   import { currentRoute, matchRoute, navigate } from '$lib/router/index.svelte.js';
   import { activeTeamStore } from '$lib/stores/activeTeam.svelte.js';
+  import { authStore } from '$lib/stores/auth.svelte.js';
   import {
     listPanelStore, loadListPanel, setListPanelOpen, setActiveList,
   } from '$lib/stores/listPanel.svelte.js';
@@ -65,6 +66,10 @@
   const collections = $derived(collectionsQuery.data?.collections ?? []);
   const activeSummary = $derived(collections.find((c) => c.id === activeId));
   const otherLists = $derived(collections.filter((c) => c.id !== activeId));
+  // The switcher separates your own lists from teammates' shared ones.
+  // (Finding/organizing lists beyond that is deliberately not solved here.)
+  const myLists = $derived(collections.filter((c) => c.is_owner));
+  const teamLists = $derived(collections.filter((c) => !c.is_owner));
 
   // Reconcile the persisted active list against reality (deleted/archived
   // elsewhere): fall back to the most recently used list, or none.
@@ -85,6 +90,14 @@
   }));
   const detail = $derived(detailQuery.data);
   const items = $derived(detail?.items ?? []);
+  // Owner verbs (rename / archive / share / delete) — the owner, or a global
+  // admin on a shared list. Teammates on a shared list get the items, not the
+  // list object.
+  const canManage = $derived(detail?.can_manage ?? activeSummary?.can_manage ?? false);
+  const isShared = $derived(detail?.shared ?? activeSummary?.shared ?? false);
+  const isMine = $derived(detail?.is_owner ?? activeSummary?.is_owner ?? true);
+  const ownerName = $derived(detail?.owner_name ?? activeSummary?.owner_name ?? 'the owner');
+  const myId = $derived(authStore.user?.id ?? null);
 
   // ── Selection ────────────────────────────────────────────────────────────
   // The checkbox state is persisted server-side (checked_at), not held here,
@@ -119,6 +132,39 @@
     } catch (err) {
       toastError(err);
     }
+  }
+
+  // Whole-list sweeps on a shared list rewrite ticks teammates made (or are
+  // relying on), so they wait for an explicit confirmation first.
+  let pendingSharedOp = $state<'all' | 'none' | 'invert' | null>(null);
+  let sharedOpConfirmOpen = $state(false);
+  const othersTicks = $derived(
+    checkedItems.filter((i) => i.checked_by !== null && i.checked_by !== myId).length,
+  );
+  const sharedOpTitle = $derived(
+    pendingSharedOp === 'all' ? 'Tick every row for everyone?'
+      : pendingSharedOp === 'none' ? 'Clear every tick for everyone?'
+        : 'Invert every tick for everyone?',
+  );
+  const sharedOpDescription = $derived.by(() => {
+    const others = othersTicks > 0
+      ? ` ${othersTicks} of the ticks were made by other people.`
+      : '';
+    const what = pendingSharedOp === 'all'
+      ? 'Every row on this shared list will show as dealt with — for the whole team, on every screen and phone.'
+      : pendingSharedOp === 'none'
+        ? 'This shared list’s ticks are removed for the whole team, on every screen and phone.'
+        : 'Ticked rows become unticked and the rest become ticked, for the whole team.';
+    return what + (pendingSharedOp === 'all' ? '' : others);
+  });
+
+  function requestSelectionOp(op: 'all' | 'none' | 'invert') {
+    if (isShared) {
+      pendingSharedOp = op;
+      sharedOpConfirmOpen = true;
+      return;
+    }
+    void selectionOp(op);
   }
 
   async function selectionOp(op: 'all' | 'none' | 'invert') {
@@ -226,6 +272,20 @@
     await updateCollection(teamId, activeId, { archived: true });
     setActiveList(null);
     invalidate();
+  }
+
+  async function setShared(shared: boolean) {
+    if (!activeId) return;
+    menuOpen = false;
+    try {
+      await updateCollection(teamId, activeId, { shared });
+      invalidate();
+      pushToast('success', shared
+        ? 'Shared with the team — everyone can now tick rows and edit items'
+        : 'No longer shared — only you can see this list');
+    } catch (err) {
+      toastError(err);
+    }
   }
 
   async function deleteActive() {
@@ -563,7 +623,7 @@
       otherLists.map((c) => ({
         id: c.id,
         label: c.name,
-        sublabel: `${c.item_count} part${c.item_count === 1 ? '' : 's'}`,
+        sublabel: `${c.item_count} part${c.item_count === 1 ? '' : 's'}${c.is_owner ? '' : ` · ${c.owner_name}`}`,
       })), (id) => void addFromList(id));
   }
 
@@ -856,20 +916,38 @@
           </Popover.Trigger>
           <Popover.Content class="z-50 w-64 rounded-md border border-border bg-popover p-1 shadow-md" side="top" align="start" sideOffset={6}>
             <div class="max-h-56 overflow-y-auto">
-              {#each collections as c (c.id)}
+              {#snippet listEntry(c: (typeof collections)[number])}
                 <button
                   onclick={() => { setActiveList(c.id); switcherOpen = false; }}
                   class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent
                     {c.id === activeId ? 'bg-accent/60 font-medium' : ''}"
                 >
-                  <span class="min-w-0 truncate">{c.name}</span>
+                  <span class="flex min-w-0 items-center gap-1">
+                    <span class="truncate">{c.name}</span>
+                    {#if c.shared && c.is_owner}
+                      <Users class="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Shared with team" />
+                    {/if}
+                  </span>
                   <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                    {c.item_count} · {relTime(c.updated_at)}
+                    {#if !c.is_owner}{c.owner_name} · {/if}{c.item_count} · {relTime(c.updated_at)}
                   </span>
                 </button>
-              {:else}
+              {/snippet}
+              {#if collections.length === 0}
                 <p class="px-2 py-1.5 text-xs text-muted-foreground">No lists yet.</p>
+              {/if}
+              {#if teamLists.length > 0}
+                <p class="px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">My lists</p>
+              {/if}
+              {#each myLists as c (c.id)}
+                {@render listEntry(c)}
               {/each}
+              {#if teamLists.length > 0}
+                <p class="px-2 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Shared with team</p>
+                {#each teamLists as c (c.id)}
+                  {@render listEntry(c)}
+                {/each}
+              {/if}
             </div>
             <div class="mt-1 flex items-center justify-between border-t border-border pt-1">
               <button onclick={newList} class="flex items-center gap-1 rounded px-2 py-1 text-xs text-foreground hover:bg-accent">
@@ -898,7 +976,20 @@
         {/if}
 
         <div class="ml-auto flex items-center gap-0.5">
-          {#if activeId && !renaming}
+          {#if activeId && isShared && !renaming}
+            <span
+              class="flex items-center gap-1 rounded px-1 text-[11px] text-muted-foreground"
+              title={isMine
+                ? 'Shared with the team — anyone can tick rows and edit items'
+                : `${ownerName}’s list, shared with the team`}
+            >
+              <Users class="h-3.5 w-3.5" />
+              {#if !isMine}
+                <span class="max-w-20 truncate">{ownerName}</span>
+              {/if}
+            </span>
+          {/if}
+          {#if activeId && canManage && !renaming}
             <button onclick={startRename} title="Rename list" class="rounded p-1 text-muted-foreground hover:bg-accent/50 hover:text-foreground">
               <Pencil class="h-3.5 w-3.5" />
             </button>
@@ -925,20 +1016,34 @@
                 <Eraser class="h-3.5 w-3.5 text-muted-foreground" />
                 {hasSelection ? `Delete selected (${checkedItems.length})` : 'Clear items'}
               </button>
-              <button
-                onclick={archiveActive}
-                disabled={!activeId}
-                class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
-              >
-                Archive list
-              </button>
-              <button
-                onclick={() => { menuOpen = false; deleteConfirmOpen = true; }}
-                disabled={!activeId}
-                class="w-full rounded px-2 py-1.5 text-left text-sm text-destructive hover:bg-accent disabled:opacity-50"
-              >
-                Delete list
-              </button>
+              {#if canManage}
+                <button
+                  onclick={() => void setShared(!isShared)}
+                  disabled={!activeId}
+                  class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+                >
+                  <Users class="h-3.5 w-3.5 text-muted-foreground" />
+                  {isShared ? 'Stop sharing' : 'Share with team'}
+                </button>
+                <button
+                  onclick={archiveActive}
+                  disabled={!activeId}
+                  class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+                >
+                  Archive list
+                </button>
+                <button
+                  onclick={() => { menuOpen = false; deleteConfirmOpen = true; }}
+                  disabled={!activeId}
+                  class="w-full rounded px-2 py-1.5 text-left text-sm text-destructive hover:bg-accent disabled:opacity-50"
+                >
+                  Delete list
+                </button>
+              {:else if activeId}
+                <p class="px-2 py-1.5 text-[11px] text-muted-foreground">
+                  Only {ownerName} can rename, archive, unshare or delete this list.
+                </p>
+              {/if}
             </Popover.Content>
           </Popover.Root>
           <button onclick={() => setListPanelOpen(false)} title="Collapse" class="rounded p-1 text-muted-foreground hover:bg-accent/50 hover:text-foreground">
@@ -1014,7 +1119,7 @@
               checked={allChecked}
               indeterminate={hasSelection && !allChecked}
               label={hasSelection ? 'Clear selection' : 'Select all rows'}
-              onchange={(next) => void selectionOp(next ? 'all' : 'none')}
+              onchange={(next) => requestSelectionOp(next ? 'all' : 'none')}
             />
             <span class="min-w-0 flex-1 truncate">
               {#if hasSelection}
@@ -1040,13 +1145,13 @@
                   <ListChecks class="h-3.5 w-3.5" />
                 </button>
               {/snippet}
-              <DropdownMenuItem disabled={allChecked} onSelect={() => void selectionOp('all')}>
+              <DropdownMenuItem disabled={allChecked} onSelect={() => requestSelectionOp('all')}>
                 Select all ({items.length})
               </DropdownMenuItem>
-              <DropdownMenuItem disabled={!hasSelection} onSelect={() => void selectionOp('none')}>
+              <DropdownMenuItem disabled={!hasSelection} onSelect={() => requestSelectionOp('none')}>
                 Clear selection
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void selectionOp('invert')}>
+              <DropdownMenuItem onSelect={() => requestSelectionOp('invert')}>
                 Invert selection
               </DropdownMenuItem>
             </DropdownMenu>
@@ -1065,6 +1170,7 @@
             {#each items as item (item.id)}
               <ListPanelRow
                 {teamId} {item}
+                showChecker={isShared || (item.checked_by !== null && item.checked_by !== myId)}
                 onupdate={handleItemUpdate}
                 ondelete={handleItemDelete}
                 oncheck={handleCheck}
@@ -1074,7 +1180,7 @@
         </div>
       {:else}
         <div class="px-3 py-6 text-center text-sm text-muted-foreground">
-          <p>A list is a private scratchpad of parts.</p>
+          <p>A list is a scratchpad of parts — private until you share it with the team.</p>
           <button onclick={newList} class="mt-2 inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-accent/50">
             <Plus class="h-3.5 w-3.5" /> New list
           </button>
@@ -1143,9 +1249,10 @@
 <ConfirmDialog
   bind:open={clearConfirmOpen}
   title={hasSelection ? 'Delete the selected rows?' : 'Clear this list?'}
-  description={hasSelection
+  description={(hasSelection
     ? `${checkedItems.length} selected row${checkedItems.length === 1 ? '' : 's'} are removed; the rest of the list stays. Parts and stock are not affected.`
-    : 'All rows are removed; the list itself stays. Parts and stock are not affected.'}
+    : 'All rows are removed; the list itself stays. Parts and stock are not affected.')
+    + (isShared ? ' This list is shared — the rows disappear for the whole team.' : '')}
   confirmLabel={hasSelection ? 'Delete' : 'Clear'}
   destructive
   onconfirm={clearItems}
@@ -1154,8 +1261,20 @@
 <ConfirmDialog
   bind:open={deleteConfirmOpen}
   title="Delete this list?"
-  description="The list and its rows are removed permanently. Parts and stock are not affected."
+  description={`The list and its rows are removed permanently. Parts and stock are not affected.${isShared
+    ? ' It is shared, so it disappears for the whole team.'
+    : ''}`}
   confirmLabel="Delete"
   destructive
   onconfirm={deleteActive}
+/>
+
+<ConfirmDialog
+  bind:open={sharedOpConfirmOpen}
+  title={sharedOpTitle}
+  description={sharedOpDescription}
+  confirmLabel={pendingSharedOp === 'all' ? 'Tick all' : pendingSharedOp === 'none' ? 'Clear all' : 'Invert'}
+  destructive={pendingSharedOp !== 'all'}
+  onconfirm={() => { if (pendingSharedOp) void selectionOp(pendingSharedOp); pendingSharedOp = null; }}
+  oncancel={() => (pendingSharedOp = null)}
 />
