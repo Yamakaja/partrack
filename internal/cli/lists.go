@@ -24,6 +24,7 @@ type listHead struct {
 	OwnerName string `json:"owner_name"`
 	IsOwner   bool   `json:"is_owner"`
 	CanManage bool   `json:"can_manage"`
+	Pinned    bool   `json:"pinned"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 }
@@ -153,6 +154,24 @@ var listsUnshareCmd = &cobra.Command{
 	},
 }
 
+var listsPinCmd = &cobra.Command{
+	Use:   "pin <list>",
+	Short: "Pin a list to the top of your lists (just for you)",
+	Args:  usageArgs(cobra.ExactArgs(1)),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return pinList(cmd.Context(), args[0], true)
+	},
+}
+
+var listsUnpinCmd = &cobra.Command{
+	Use:   "unpin <list>",
+	Short: "Unpin a list",
+	Args:  usageArgs(cobra.ExactArgs(1)),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return pinList(cmd.Context(), args[0], false)
+	},
+}
+
 var listsArchiveCmd = &cobra.Command{
 	Use:   "archive <list>",
 	Short: "Archive a list — it leaves `pt lists` and stops being shared (owner only)",
@@ -216,8 +235,8 @@ var listsCheckCmd = &cobra.Command{
 mode — sees them, with who ticked each row. A row ticked again keeps its
 original tick.
 
---all, --none and --invert rewrite every row's tick, a teammate's included on a
-shared list, so they need --yes.
+--all, --none and --invert rewrite every row's tick. On a shared list that
+includes a teammate's ticks, so there they need --yes.
 
   pt lists check "Bench restock" LM358DR @3
   pt lists check "Bench restock" --none --yes     # start a fresh pick`,
@@ -368,10 +387,14 @@ func runListsIndex(ctx context.Context) error {
 	}
 	n := 0
 	name := func(l listSummary) string {
-		if l.Archived {
-			return l.Name + " (archived)"
+		s := l.Name
+		if l.Pinned {
+			s = "★ " + s
 		}
-		return l.Name
+		if l.Archived {
+			s += " (archived)"
+		}
+		return s
 	}
 	checked := func(l listSummary) string {
 		if l.CheckedCount == 0 {
@@ -524,6 +547,41 @@ func patchList(ctx context.Context, ref, verb string, body map[string]any) error
 		note("archived %s — it no longer shows in `pt lists` (see --archived) and is private again", l.Name)
 	}
 	return showList(ctx, teamID, l.ID)
+}
+
+// pinList pins or unpins a list for the caller. Pins are per user, so any list
+// you can see (yours or a shared one) can be pinned — no owner check.
+func pinList(ctx context.Context, ref string, pin bool) error {
+	teamID, err := ap.teamID(ctx)
+	if err != nil {
+		return err
+	}
+	l, err := ap.resolveListRef(ctx, teamID, ref)
+	if err != nil {
+		return err
+	}
+	client, err := ap.requireAuthedClient()
+	if err != nil {
+		return err
+	}
+	path := listsPath(teamID) + "/" + l.ID + "/pin"
+	if pin {
+		err = client.Put(ctx, path, nil, nil)
+	} else {
+		err = client.Delete(ctx, path)
+	}
+	if err != nil {
+		return err
+	}
+	if ap.format == FormatJSON {
+		return writeJSON(ap.out, map[string]any{"id": l.ID, "name": l.Name, "pinned": pin})
+	}
+	if pin {
+		fmt.Fprintf(ap.out, "Pinned %s — it now leads `pt lists`.\n", l.Name)
+	} else {
+		fmt.Fprintf(ap.out, "Unpinned %s.\n", l.Name)
+	}
+	return nil
 }
 
 func runListsRm(ctx context.Context, ref string) error {
@@ -780,12 +838,13 @@ func runListsCheck(ctx context.Context, ref string, partRefs []string, check boo
 			"none":   "clear every tick on %q",
 			"invert": "flip every tick on %q",
 		}[op]
-		what = fmt.Sprintf(what, d.Name)
+		// Sweeping your own private list touches nobody else's work; on a
+		// shared list it rewrites teammates' ticks too, so it needs --yes.
 		if d.Shared {
-			what += ", a teammate's ticks included"
-		}
-		if err := confirmed(listsF.yes, what); err != nil {
-			return err
+			what = fmt.Sprintf(what, d.Name) + ", a teammate's ticks included"
+			if err := confirmed(listsF.yes, what); err != nil {
+				return err
+			}
 		}
 		body["op"] = op
 	} else {
@@ -813,13 +872,14 @@ func init() {
 	addPartFilterFlags(af, &listsSearchF)
 
 	cf := listsCheckCmd.Flags()
-	cf.BoolVar(&listsF.all, "all", false, "tick every row (needs --yes)")
-	cf.BoolVar(&listsF.none, "none", false, "clear every tick (needs --yes)")
-	cf.BoolVar(&listsF.invert, "invert", false, "flip every tick (needs --yes)")
+	cf.BoolVar(&listsF.all, "all", false, "tick every row (needs --yes on a shared list)")
+	cf.BoolVar(&listsF.none, "none", false, "clear every tick (needs --yes on a shared list)")
+	cf.BoolVar(&listsF.invert, "invert", false, "flip every tick (needs --yes on a shared list)")
 	for _, c := range []*cobra.Command{listsCheckCmd, listsRemoveCmd, listsRmCmd} {
 		addYesFlag(c, &listsF.yes)
 	}
 
 	listsCmd.AddCommand(listsShowCmd, listsNewCmd, listsRenameCmd, listsShareCmd, listsUnshareCmd,
-		listsArchiveCmd, listsUnarchiveCmd, listsRmCmd, listsAddCmd, listsRemoveCmd, listsCheckCmd, listsUncheckCmd)
+		listsArchiveCmd, listsUnarchiveCmd, listsRmCmd, listsAddCmd, listsRemoveCmd, listsCheckCmd, listsUncheckCmd,
+		listsPinCmd, listsUnpinCmd)
 }

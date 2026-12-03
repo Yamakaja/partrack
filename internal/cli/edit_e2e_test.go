@@ -198,6 +198,22 @@ func TestE2ELists(t *testing.T) {
 	if _, err := e.run("lists", "check", "Bench", "--all"); exitCodeOf(err) != ExitConfirm {
 		t.Errorf("check --all without --yes: exit %d, want %d", exitCodeOf(err), ExitConfirm)
 	}
+	// On your own private list a sweep touches nobody else's ticks: no --yes.
+	e.must("lists", "add", "Private stash", "LST-3")
+	if _, err := e.run("lists", "check", "Private stash", "--all"); err != nil {
+		t.Errorf("check --all on a private list: %v", err)
+	}
+
+	// Pins are per user and lead the index.
+	if p := e.json("lists", "pin", "Private stash"); p["pinned"] != true {
+		t.Errorf("pin = %v", p)
+	}
+	if first := e.json("lists")["items"].([]any)[0].(map[string]any); first["name"] != "Private stash" || first["pinned"] != true {
+		t.Errorf("first list after pin = %v, want the pinned Private stash", first)
+	}
+	if p := e.json("lists", "unpin", "Private stash"); p["pinned"] != false {
+		t.Errorf("unpin = %v", p)
+	}
 
 	// Bob sees the shared list, not the private one; he can tick rows but not
 	// rename it.

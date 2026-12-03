@@ -279,7 +279,8 @@ The rules every write follows, and what they mean for you:
   cart items or substitutes, clearing the cart, converting it, assembling a
   build, exporting an order, deleting a location; removing a part's aliases or
   parameter values; removing list rows, deleting a list, and sweeping every
-  tick on a list (`check --all|--none|--invert`). Without it, `pt` prints what
+  tick on a *shared* list (`check --all|--none|--invert`; a sweep on the user's
+  own private list needs no `--yes`). Without it, `pt` prints what
   it *would* do and exits **7**, having sent nothing. **Pass `--yes` only when
   the user has confirmed that specific action.** The exit-7 message is a good
   thing to show them when asking.
@@ -333,6 +334,7 @@ pt lists new "Bench restock" --shared
 pt lists add "Bench restock" LM358DR 10 --note "drawer B"
 pt lists add "Bench restock" --from-search 10k 0402 --in-stock   # pt parts words + filters
 pt lists check "Bench restock" LM358DR
+pt lists pin "Bench restock"            # per-user pin: leads the user's `pt lists`
 pt lists remove "Bench restock" LM358DR --yes
 pt lists archive "Bench restock"
 ```

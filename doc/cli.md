@@ -198,6 +198,7 @@ an order row. A command asked for the wrong kind exits 2, as above.
 | `pt part regenerate-name <part>` | rename a generic part from its parameters |
 | `pt lists new` / `rename` / `share` / `unshare` / `archive` / `unarchive` / `rm` | manage a list |
 | `pt lists add` / `remove` / `check` / `uncheck` | a list's rows, and ticking them off |
+| `pt lists pin` / `unpin` | pin a list to the top of *your* `pt lists` (pins are per user) |
 
 **Everything else**
 
@@ -565,8 +566,9 @@ Every write follows the same rules:
 - **`--yes` guards what cannot be taken back.** Cancelling (builds, orders),
   clearing or removing (cart items, substitutes, locations, a part's aliases and
   parameter values, list rows, a whole list), converting the cart, assembling a
-  build, exporting an order, and sweeping every tick on a list (`--all`,
-  `--none`, `--invert`) refuse without `--yes`. They print what they *would*
+  build, exporting an order, and sweeping every tick on a *shared* list
+  (`--all`, `--none`, `--invert` — it rewrites teammates' ticks too; on your own
+  private list a sweep needs no `--yes`) refuse without `--yes`. They print what they *would*
   have done and exit **7**, having sent nothing. Setting a field — even to empty
   — is not a removal: every part edit is in `pt part history`.
 - **`--dry-run` previews** where there is something to preview: `pt bom import`
@@ -717,7 +719,8 @@ pt lists add "Bench restock" LM358DR 10 --note "drawer B"
 pt lists add "Bench restock" --from-search 10k 0402 --in-stock
 pt lists show "Bench restock"
 pt lists check "Bench restock" @2 @3             # rows of the listing just shown
-pt lists check "Bench restock" --none --yes      # clear every tick
+pt lists check "Bench restock" --none --yes      # clear every tick (shared list)
+pt lists pin "Bench restock"                     # leads your `pt lists` from now on
 pt lists remove "Bench restock" LM358DR --yes
 pt lists archive "Bench restock"
 pt lists rm "Old list" --yes
