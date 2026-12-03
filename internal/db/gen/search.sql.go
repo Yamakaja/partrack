@@ -170,12 +170,16 @@ SELECT p.id, p.mpn, p.manufacturer, p.description, p.short_description, p.lifecy
 FROM parts p
 WHERE (p.scope = 'global' OR p.team_id = $1)
   AND p.deleted_at IS NULL
-  AND (
-    p.mpn ILIKE '%' || $2 || '%'
-    OR p.manufacturer ILIKE '%' || $2 || '%'
-    OR p.description ILIKE '%' || $2 || '%'
-    OR p.short_description ILIKE '%' || $2 || '%'
-    OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%')
+  -- Every word of q must match a field, as in ListPartsWithInventory.
+  AND NOT EXISTS (
+    SELECT 1 FROM regexp_split_to_table(btrim($2::text), '\s+') AS w(tok)
+    WHERE w.tok <> ''
+      AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+            OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+            OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+            OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+            OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+            OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))
   )
 ORDER BY p.mpn
 LIMIT $3
@@ -183,7 +187,7 @@ LIMIT $3
 
 type SearchPartsParams struct {
 	TeamID pgtype.UUID `json:"team_id"`
-	Q      *string     `json:"q"`
+	Q      string      `json:"q"`
 	Lim    int32       `json:"lim"`
 }
 

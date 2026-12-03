@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -19,7 +20,11 @@ type searchResults struct {
 	StorageLocations []dbgen.SearchStorageLocationsRow `json:"storage_locations"`
 }
 
-// GlobalSearch handles GET /api/v1/teams/{teamId}/search?q=...
+// maxGlobalSearchLimit caps ?limit= on the global search: each group is its own
+// query, so the cap bounds six of them.
+const maxGlobalSearchLimit = 50
+
+// GlobalSearch handles GET /api/v1/teams/{teamId}/search?q=...&limit=...
 func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len(q) < 2 {
@@ -38,6 +43,19 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 	if err := teamID.Scan(chi.URLParam(r, "teamId")); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team_id", "BAD_REQUEST")
 		return
+	}
+
+	// The dropdown wants a handful per group; ?limit= raises every group to the
+	// same cap for callers that list rather than preview (the pt CLI's `find`).
+	partLim, otherLim := int32(5), int32(3)
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive integer", "BAD_REQUEST")
+			return
+		}
+		n = min(n, maxGlobalSearchLimit)
+		partLim, otherLim = int32(n), int32(n)
 	}
 
 	ctx := r.Context()
@@ -75,8 +93,8 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 	run(func() error {
 		rows, err := h.Queries.SearchParts(ctx, dbgen.SearchPartsParams{
 			TeamID: teamID,
-			Q:      &q,
-			Lim:    5,
+			Q:      q,
+			Lim:    partLim,
 		})
 		if err != nil {
 			return err
@@ -93,7 +111,7 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.Queries.SearchProjects(ctx, dbgen.SearchProjectsParams{
 			TeamID: teamID,
 			Q:      &q,
-			Lim:    3,
+			Lim:    otherLim,
 		})
 		if err != nil {
 			return err
@@ -110,7 +128,7 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.Queries.SearchBOMRevisions(ctx, dbgen.SearchBOMRevisionsParams{
 			TeamID: teamID,
 			Q:      &q,
-			Lim:    3,
+			Lim:    otherLim,
 		})
 		if err != nil {
 			return err
@@ -127,7 +145,7 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.Queries.SearchOrders(ctx, dbgen.SearchOrdersParams{
 			TeamID: teamID,
 			Q:      &q,
-			Lim:    3,
+			Lim:    otherLim,
 		})
 		if err != nil {
 			return err
@@ -144,7 +162,7 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.Queries.SearchBuilds(ctx, dbgen.SearchBuildsParams{
 			TeamID: teamID,
 			Q:      &q,
-			Lim:    3,
+			Lim:    otherLim,
 		})
 		if err != nil {
 			return err
@@ -161,7 +179,7 @@ func (h *Handler) GlobalSearch(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.Queries.SearchStorageLocations(ctx, dbgen.SearchStorageLocationsParams{
 			TeamID: teamID,
 			Q:      &q,
-			Lim:    3,
+			Lim:    otherLim,
 		})
 		if err != nil {
 			return err

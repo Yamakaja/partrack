@@ -20,13 +20,19 @@ WITH RECURSIVE cat_tree AS (
 SELECT COUNT(*) FROM parts
 WHERE (scope = 'global' OR (scope = 'team' AND team_id = $1))
   AND deleted_at IS NULL
+  -- Every word of q must match a field; see ListPartsWithInventory.
   AND ($2::text IS NULL
-       OR mpn ILIKE '%' || $2 || '%'
-       OR description ILIKE '%' || $2 || '%'
-       OR manufacturer ILIKE '%' || $2 || '%')
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(package, '') ILIKE '%' || w.tok || '%')))
   AND ($3::text IS NULL OR mpn = $3)
   AND ($4::int IS NULL OR category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR package = $5)
+  AND ($5::text IS NULL OR package = $5
+       OR canonical_package = $5)
   AND ($6::part_lifecycle_status IS NULL
        OR lifecycle_status = $6)
   AND ($7::part_scope IS NULL OR scope = $7)
@@ -72,15 +78,25 @@ SELECT COUNT(*) FROM parts p
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $1
 WHERE (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $1))
   AND p.deleted_at IS NULL
+  -- Every whitespace-separated word of q must match at least one text field
+  -- (AND across words, OR across fields), so "yageo 10k" finds a Yageo part
+  -- whose description says 10k even though no single field holds both words.
   AND ($2::text IS NULL
-       OR p.mpn ILIKE '%' || $2 || '%'
-       OR p.description ILIKE '%' || $2 || '%'
-       OR p.short_description ILIKE '%' || $2 || '%'
-       OR p.manufacturer ILIKE '%' || $2 || '%'
-       OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%'))
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+                 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))))
   AND ($3::text IS NULL OR p.mpn = $3)
   AND ($4::int IS NULL OR p.category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR p.package = $5)
+  -- A package matches the raw value or its canonical form, so 0402 finds a
+  -- part whose distributor package reads "0402 (1005 Metric)".
+  AND ($5::text IS NULL OR p.package = $5
+       OR p.canonical_package = $5)
   AND ($6::text IS NULL
        OR p.lifecycle_status = ANY(string_to_array($6, ',')::part_lifecycle_status[]))
   AND ($7::part_scope IS NULL OR p.scope = $7)
@@ -858,15 +874,25 @@ FROM parts p
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $1
 WHERE (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $1))
   AND p.deleted_at IS NULL
+  -- Every whitespace-separated word of q must match at least one text field
+  -- (AND across words, OR across fields), so "yageo 10k" finds a Yageo part
+  -- whose description says 10k even though no single field holds both words.
   AND ($2::text IS NULL
-       OR p.mpn ILIKE '%' || $2 || '%'
-       OR p.description ILIKE '%' || $2 || '%'
-       OR p.short_description ILIKE '%' || $2 || '%'
-       OR p.manufacturer ILIKE '%' || $2 || '%'
-       OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%'))
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+                 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))))
   AND ($3::text IS NULL OR p.mpn = $3)
   AND ($4::int IS NULL OR p.category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR p.package = $5)
+  -- A package matches the raw value or its canonical form, so 0402 finds a
+  -- part whose distributor package reads "0402 (1005 Metric)".
+  AND ($5::text IS NULL OR p.package = $5
+       OR p.canonical_package = $5)
   AND ($6::text IS NULL
        OR p.lifecycle_status = ANY(string_to_array($6, ',')::part_lifecycle_status[]))
   AND ($7::part_scope IS NULL OR p.scope = $7)
@@ -1199,15 +1225,25 @@ JOIN distributors d ON d.id = dl.distributor_id AND d.api_type IS NOT NULL
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $1
 WHERE (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $1))
   AND p.deleted_at IS NULL
+  -- Every whitespace-separated word of q must match at least one text field
+  -- (AND across words, OR across fields), so "yageo 10k" finds a Yageo part
+  -- whose description says 10k even though no single field holds both words.
   AND ($2::text IS NULL
-       OR p.mpn ILIKE '%' || $2 || '%'
-       OR p.description ILIKE '%' || $2 || '%'
-       OR p.short_description ILIKE '%' || $2 || '%'
-       OR p.manufacturer ILIKE '%' || $2 || '%'
-       OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%'))
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+                 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))))
   AND ($3::text IS NULL OR p.mpn = $3)
   AND ($4::int IS NULL OR p.category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR p.package = $5)
+  -- A package matches the raw value or its canonical form, so 0402 finds a
+  -- part whose distributor package reads "0402 (1005 Metric)".
+  AND ($5::text IS NULL OR p.package = $5
+       OR p.canonical_package = $5)
   AND ($6::text IS NULL
        OR p.lifecycle_status = ANY(string_to_array($6, ',')::part_lifecycle_status[]))
   AND ($7::part_scope IS NULL OR p.scope = $7)
@@ -1304,15 +1340,25 @@ JOIN distributors d ON d.id = dl.distributor_id AND d.api_type IS NOT NULL
 LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $1
 WHERE (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $1))
   AND p.deleted_at IS NULL
+  -- Every whitespace-separated word of q must match at least one text field
+  -- (AND across words, OR across fields), so "yageo 10k" finds a Yageo part
+  -- whose description says 10k even though no single field holds both words.
   AND ($2::text IS NULL
-       OR p.mpn ILIKE '%' || $2 || '%'
-       OR p.description ILIKE '%' || $2 || '%'
-       OR p.short_description ILIKE '%' || $2 || '%'
-       OR p.manufacturer ILIKE '%' || $2 || '%'
-       OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%'))
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+                 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))))
   AND ($3::text IS NULL OR p.mpn = $3)
   AND ($4::int IS NULL OR p.category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR p.package = $5)
+  -- A package matches the raw value or its canonical form, so 0402 finds a
+  -- part whose distributor package reads "0402 (1005 Metric)".
+  AND ($5::text IS NULL OR p.package = $5
+       OR p.canonical_package = $5)
   AND ($6::text IS NULL
        OR p.lifecycle_status = ANY(string_to_array($6, ',')::part_lifecycle_status[]))
   AND ($7::part_scope IS NULL OR p.scope = $7)
@@ -1726,13 +1772,19 @@ SELECT id, scope, team_id, mpn, manufacturer, description, category, category_id
 FROM parts
 WHERE (scope = 'global' OR (scope = 'team' AND team_id = $1))
   AND deleted_at IS NULL
+  -- Every word of q must match a field; see ListPartsWithInventory.
   AND ($2::text IS NULL
-       OR mpn ILIKE '%' || $2 || '%'
-       OR description ILIKE '%' || $2 || '%'
-       OR manufacturer ILIKE '%' || $2 || '%')
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(package, '') ILIKE '%' || w.tok || '%')))
   AND ($3::text IS NULL OR mpn = $3)
   AND ($4::int IS NULL OR category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR package = $5)
+  AND ($5::text IS NULL OR package = $5
+       OR canonical_package = $5)
   AND ($6::part_lifecycle_status IS NULL
        OR lifecycle_status = $6)
   AND ($7::part_scope IS NULL OR scope = $7)
@@ -2012,15 +2064,25 @@ LEFT JOIN inventory_entries ie ON ie.part_id = p.id AND ie.team_id = $1
 LEFT JOIN storage_locations sl ON sl.id = ie.storage_location_id
 WHERE (p.scope = 'global' OR (p.scope = 'team' AND p.team_id = $1))
   AND p.deleted_at IS NULL
+  -- Every whitespace-separated word of q must match at least one text field
+  -- (AND across words, OR across fields), so "yageo 10k" finds a Yageo part
+  -- whose description says 10k even though no single field holds both words.
   AND ($2::text IS NULL
-       OR p.mpn ILIKE '%' || $2 || '%'
-       OR p.description ILIKE '%' || $2 || '%'
-       OR p.short_description ILIKE '%' || $2 || '%'
-       OR p.manufacturer ILIKE '%' || $2 || '%'
-       OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || $2 || '%'))
+       OR NOT EXISTS (
+         SELECT 1 FROM regexp_split_to_table(btrim($2), '\s+') AS w(tok)
+         WHERE w.tok <> ''
+           AND NOT (COALESCE(p.mpn, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.short_description, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.manufacturer, '') ILIKE '%' || w.tok || '%'
+                 OR COALESCE(p.package, '') ILIKE '%' || w.tok || '%'
+                 OR EXISTS (SELECT 1 FROM part_aliases pa WHERE pa.part_id = p.id AND pa.alias ILIKE '%' || w.tok || '%'))))
   AND ($3::text IS NULL OR p.mpn = $3)
   AND ($4::int IS NULL OR p.category_id IN (SELECT id FROM cat_tree))
-  AND ($5::text IS NULL OR p.package = $5)
+  -- A package matches the raw value or its canonical form, so 0402 finds a
+  -- part whose distributor package reads "0402 (1005 Metric)".
+  AND ($5::text IS NULL OR p.package = $5
+       OR p.canonical_package = $5)
   AND ($6::text IS NULL
        OR p.lifecycle_status = ANY(string_to_array($6, ',')::part_lifecycle_status[]))
   AND ($7::part_scope IS NULL OR p.scope = $7)
