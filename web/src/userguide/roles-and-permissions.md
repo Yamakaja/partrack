@@ -19,7 +19,7 @@ Within a team you hold exactly one role. Roles are cumulative: each role include
 | **Viewer** | 1 | Read-only access. Browse everything — parts, inventory, storage, projects, BOMs, builds, orders, the cart, checkouts, the team roster — but make no changes. |
 | **Member** | 2 | Day-to-day operations. Everything a viewer can do, plus creating and modifying content: adjust stock, manage parts and inventory, import and resolve BOMs, create and check out builds, record general checkouts, and use the scanning tools. |
 | **Purchaser** | 3 | Procurement. Everything a member can do, plus the cart and orders: modify the cart, convert it to orders, receive order items, manage OAuth connections to distributors, and control which pending builds contribute to purchase demand. |
-| **Admin** | 4 | Team administration. Everything a purchaser can do, plus managing the team itself: roster changes, role assignments, team settings, and distributor configuration. |
+| **Admin** | 4 | Team administration. Everything a purchaser can do, plus managing the team itself: roster changes (adding existing users, removing members), role assignments, team settings, and distributor configuration. Team admins cannot manage user accounts. |
 
 ---
 
@@ -67,9 +67,8 @@ The table below maps concrete actions to the minimum role required. Actions not 
 | **Manage team members and roles** | Team admin |
 | **Update team name and settings** | Team admin |
 | **Configure team distributor credentials and settings** | Team admin |
-| **Deactivate a user account** | Team admin |
 | **Create a new team** | Instance admin only |
-| **Manage user accounts** | Instance admin only |
+| **Manage user accounts** — create, deactivate or reactivate, edit name, email or the admin flag, set passwords, issue reset links | Instance admin only |
 | **Manage parameter definitions** | Instance admin only |
 | **View server metrics and diagnostics** | Instance admin only |
 | **Configure and diagnose LDAP providers** | Instance admin only |
@@ -85,6 +84,8 @@ Only a **team admin** (or an instance admin) can manage the team roster. Navigat
 - **Add a member** — search for any existing partrack user by name or email and assign them a role. Users must already have a partrack account; account creation is an instance-admin task.
 - **Change a role** — use the role dropdown next to any member. You cannot change your own role (instance admins can: their flag keeps them admin anyway).
 - **Remove a member** — click the remove button. The user loses access to the team immediately on their next request (the auth cache may keep the old role for a short period). Their paired phone scanner for this team is disconnected at once and shows *Session expired*.
+
+That is the whole of a team admin's reach over other people: who is in the team, and with what role. The account itself — signing in, name and email, password, whether it is active at all — belongs to the instance admins. Removing someone from your team ends their access to it, but their account and their other teams are untouched; to lock an account out of partrack entirely, ask an instance admin to deactivate it (**Administration → Users**).
 
 A team always keeps at least one **active** admin: demoting or removing the last one is refused, and so is deactivating their account (the error names the teams affected). An admin whose account is deactivated does not count — they cannot sign in to manage the team. Promote someone else to admin first. (Directory group sync is not held to this rule — see below.)
 

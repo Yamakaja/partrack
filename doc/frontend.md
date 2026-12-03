@@ -278,7 +278,7 @@ Authentication is entirely cookie-based for the browser client. No Authorization
 |---|---|
 | `auth.ts` | `login`, `logout`, `getMe`, `listSessions`, `revokeSession`, `listTokens`, `createToken`, `revokeToken`, `getPreferences`, `putPreferences`, `searchUsers`, `OIDCInitiate` |
 | `admin.ts` | `listUsers`, `createUser`, `updateUser`, `setPassword`, `generateResetLink`, `getResetPasswordInfo`, `completePasswordReset` |
-| `teams.ts` | `listTeams`, `createTeam`, `getTeam`, `updateTeam`, `listMembers`, `addMember`, `updateMemberRole`, `removeMember`, `deactivateUser`, `searchUsers` |
+| `teams.ts` | `listTeams`, `createTeam`, `getTeam`, `updateTeam`, `listMembers`, `addMember`, `updateMemberRole`, `removeMember`, `searchUsers` |
 | `distributors.ts` | `listDistributors`, `listDistributorConfigs`, `upsertDistributorConfig`, `deleteDistributorConfig` |
 | `parts.ts` | `listParts`, `createPart`, `getPart`, `updatePart`, `enrichPart`, `listParameters`, `createParameter`, `deleteParameter`, `listListings`, `refreshListing` |
 | `storage.ts` | `listStorageLocations`, `createStorageLocation`, `updateStorageLocation`, `deleteStorageLocation` |

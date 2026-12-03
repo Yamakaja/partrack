@@ -148,28 +148,6 @@ func TestMembers_LDAPSyncRemovalRevokesScanSessions(t *testing.T) {
 	}
 }
 
-// The team-route deactivation also revokes the user's scan sessions.
-func TestMembers_TeamDeactivateRevokesScanSessions(t *testing.T) {
-	t.Cleanup(func() { testutil.Truncate(t, testDB) })
-
-	admin := testutil.CreateUser(t, testDB, "trev-admin@example.com", "pw", "Admin")
-	team := testutil.CreateTeam(t, testDB, admin, "admin", "Team Revoke")
-	adminToken := testutil.CreateSession(t, testDB, admin)
-	member := testutil.CreateUser(t, testDB, "trev-member@example.com", "pw", "Member")
-	testutil.AddMember(t, testDB, team, member, "member")
-	tok := testutil.CreateScanSession(t, testDB, member, team)
-	if !scanSessionAlive(t, tok) {
-		t.Fatal("scan session should start alive")
-	}
-	if _, status := testutil.Do(t, testEnv.Server, http.MethodPost,
-		fmt.Sprintf("/api/v1/teams/%s/members/%s/deactivate", team, member), nil, adminToken); status != http.StatusNoContent {
-		t.Fatalf("deactivate: expected 204, got %d", status)
-	}
-	if scanSessionAlive(t, tok) {
-		t.Error("deactivation should revoke the scan session")
-	}
-}
-
 // Deactivating a team's last active admin is refused with the affected teams
 // listed; a deactivated admin does not count as one, for deactivation and for
 // demotion/removal alike.
@@ -182,8 +160,7 @@ func TestMembers_DeactivateLastActiveAdmin(t *testing.T) {
 	solo := testutil.CreateTeam(t, testDB, alice, "admin", "Solo Team")
 	shared := testutil.CreateTeam(t, testDB, alice, "admin", "Shared Team")
 	bob := testutil.CreateUser(t, testDB, "dla-bob@example.com", "pw", "Bob")
-	testutil.AddMember(t, testDB, shared, bob, "admin")
-	bobToken := testutil.CreateSession(t, testDB, bob)
+	testutil.AddMember(t, testDB, shared, bob, "admin") // alice is not the last admin here
 
 	deactivate := func(userID string) (map[string]any, int) {
 		return testutil.Do(t, testEnv.Server, http.MethodPatch, "/api/v1/admin/users/"+userID,
@@ -205,12 +182,6 @@ func TestMembers_DeactivateLastActiveAdmin(t *testing.T) {
 	}
 	if got, want := teamsOf(body), []string{solo + "/Solo Team"}; !slices.Equal(got, want) {
 		t.Errorf("teams = %v, want %v", got, want)
-	}
-	// The team-route deactivation applies the same rule.
-	body, status = testutil.Do(t, testEnv.Server, http.MethodPost,
-		fmt.Sprintf("/api/v1/teams/%s/members/%s/deactivate", shared, alice), nil, bobToken)
-	if status != http.StatusConflict || body["code"] != "LAST_ADMIN" {
-		t.Errorf("team-route deactivate last admin: expected 409, got %d: %v", status, body)
 	}
 
 	// A second admin who is deactivated does not count.

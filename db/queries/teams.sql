@@ -155,11 +155,6 @@ SELECT id, display_name, email, is_active, created_at
 FROM users
 WHERE id = $1;
 
--- name: DeactivateUser :exec
-UPDATE users
-SET is_active = FALSE
-WHERE id = $1;
-
 -- name: CheckTeamMembership :one
 -- Returns pgx.ErrNoRows when the user is not a member of the team.
 SELECT id FROM team_memberships WHERE team_id = $1 AND user_id = $2 LIMIT 1;

@@ -81,6 +81,18 @@ several trust IDs from the request:
   do not verify `project_id`/`bom_revision_id` belong to the team; allows referencing
   a foreign revision and reading its BOM line items (LOW; inventory stays in-team).
 
+### A6. Team admin could deactivate any account instance-wide [HIGH] — fixed 2026-12-03
+`POST /teams/{teamId}/members/{userId}/deactivate` (team `admin`) set
+`users.is_active = false` for any `{userId}` — the handler never checked that the
+user belonged to `{teamId}` — so the admin of any team could lock any account (another team's admin, an
+instance admin) out of the whole instance. Account management is now
+instance-admin only: the route is removed and deactivation lives solely on
+`PATCH /admin/users/{userId}` (`RequireAdmin`), which keeps the last-active-admin
+guard and the session / API-token / scan-session revocation. Team admins keep
+roster management only (`POST`/`PATCH`/`DELETE /members`), and adding a member
+attaches an existing account — it cannot create one. Pinned by
+`TestMembers_TeamAdminHasNoAccountManagement`.
+
 ### Confirmed SAFE (correctly team-scoped)
 Orders, Builds (by `buildId`), Cart, Storage, Inventory get/update/create/adjust,
 Dashboard, Search, Checkout reads, `parts_resolve`, `distributors`,

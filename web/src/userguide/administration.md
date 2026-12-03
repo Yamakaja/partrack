@@ -3,7 +3,7 @@
 This chapter is for two audiences:
 
 - **Instance admins** — users with the `is_admin` flag set. The **Admin** section of the sidebar is only visible to them, and every endpoint under `/api/v1/admin/` is gated by `RequireAdmin`.
-- **Team admins** — users with the `admin` role on a team, who configure that team's distributor connections under **Settings → Distributors**.
+- **Team admins** — users with the `admin` role on a team, who configure that team's distributor connections under **Settings → Distributors** and its roster under **Settings → Members**. Team admins have no account-management powers: everything in the [Users](#users) section below is instance-admin only.
 
 Instance-admin access overrides and is orthogonal to team roles. An instance admin does not automatically gain membership in every team, but they can read or write any team's catalog data through the admin API. See [Roles and Permissions](roles-and-permissions.md) for how team roles work.
 
@@ -57,7 +57,7 @@ Capture this output (Docker: `docker logs <container>`), prepend your `app.base_
 
 ## Teams
 
-Team **creation** is restricted to instance admins (all other team management — membership, roles, settings — is done by team admins). In the UI this means the **New Team** button on the team-select screen is only visible to admins. Via the API, `POST /api/v1/teams` requires the `RequireAdmin` gate.
+Team **creation** is restricted to instance admins (all other team management — membership, roles, settings — is done by team admins; a team admin adds people who already have an account, and cannot create, deactivate or edit accounts). In the UI this means the **New Team** button on the team-select screen is only visible to admins. Via the API, `POST /api/v1/teams` requires the `RequireAdmin` gate.
 
 Once a team exists, its admin can manage it independently. Instance admins are not automatically members of teams they create.
 

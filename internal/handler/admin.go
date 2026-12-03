@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
@@ -292,4 +293,54 @@ func (h *Handler) GeneratePasswordResetLink(w http.ResponseWriter, r *http.Reque
 		"path":       "/reset-password?token=" + rawToken,
 		"expires_at": tok.ExpiresAt.Time.UTC().Format(time.RFC3339),
 	})
+}
+
+// lastAdminTeam names a team a deactivation would leave without an active admin.
+type lastAdminTeam struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// guardDeactivateLastAdmin is called inside the deactivation transaction. It
+// locks the roster of every team the user administers (serializing with
+// guardLastAdmin's demotions/removals and with other deactivations) and refuses
+// — 409 LAST_ADMIN with the affected teams in "teams" — when the user is the
+// last active admin of any of them. An already-inactive user passes. Writes the
+// response and returns false on refusal or error.
+func guardDeactivateLastAdmin(w http.ResponseWriter, r *http.Request, qtx *dbgen.Queries, userID pgtype.UUID) bool {
+	if err := qtx.LockAdminTeamRosters(r.Context(), userID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	rows, err := qtx.ListTeamsUserIsLastActiveAdmin(r.Context(), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	if len(rows) == 0 {
+		return true
+	}
+	teams := make([]lastAdminTeam, len(rows))
+	names := make([]string, len(rows))
+	for i, t := range rows {
+		teams[i] = lastAdminTeam{ID: t.ID.String(), Name: t.Name}
+		names[i] = t.Name
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error": "this user is the last active admin of " + strings.Join(names, ", ") +
+			"; promote another member to admin there first",
+		"code":  "LAST_ADMIN",
+		"teams": teams,
+	})
+	return false
+}
+
+// afterUserDeactivated runs after a deactivation commits: it drops the user's
+// cached sessions, API tokens and memberships and disconnects their phones
+// (whose scan-session rows the transaction deleted).
+func (h *Handler) afterUserDeactivated(userID pgtype.UUID, scanSessionIDs []pgtype.UUID) {
+	h.Cache.EvictAllSessionsForUser(userID.String())
+	h.Cache.EvictAllAPITokensForUser(userID.String())
+	h.Cache.EvictAllMembershipsForUser(userID.String())
+	h.disconnectScanSessions(scanSessionIDs)
 }

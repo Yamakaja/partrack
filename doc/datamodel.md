@@ -416,7 +416,7 @@ Roles are strictly ordered — each is a superset of the one below. There are no
 | `viewer` | Read-only access. Visibility without the ability to change anything. |
 | `member` | Inventory operator. Manages physical stock, imports BOMs, records builds and checkouts. |
 | `purchaser` | Authorised buyer. Full procurement lifecycle: cart, orders, receipt into inventory. |
-| `admin` | Team administrator. All purchaser capabilities plus team/user management and distributor configuration. |
+| `admin` | Team administrator. All purchaser capabilities plus team roster management (add existing users, assign roles, remove) and distributor configuration. Account management is instance-admin only. |
 
 **Permission boundaries:**
 
@@ -438,7 +438,7 @@ Roles are strictly ordered — each is a superset of the one below. There are no
 | Receive orders into inventory | | | ✓ | ✓ |
 | Configure distributor integrations | | | | ✓ |
 | Manage team members and roles | | | | ✓ |
-| Deactivate users / revoke sessions / manage API tokens | | | | ✓ |
+| Deactivate users / revoke sessions / manage API tokens | | | | — (instance admin only) |
 
 The first user registered in the system is bootstrapped as `admin` of the initial team. The mechanism (CLI command, first-run wizard, environment variable seed) is an implementation concern.
 

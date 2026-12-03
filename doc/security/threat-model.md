@@ -54,7 +54,10 @@ authorization boundary; an instance-level `is_admin` flag transcends all teams.
   SSE scan stream (`/scan/stream`, token in query string).
 - **Authenticated user (no team)** — valid session/API token, no membership.
 - **Team member** — `viewer < member < purchaser < admin`, strictly hierarchical,
-  scoped per team via `{teamId}` in the URL.
+  scoped per team via `{teamId}` in the URL. A team `admin` manages that team's
+  roster (attach an existing account, change a role, remove) and settings, and
+  nothing account-level: creating, deactivating or editing accounts, passwords
+  and reset links are instance-admin only (`/admin/users`).
 - **Instance admin** (`is_admin`) — implicit `admin` on every team; manages users,
   passwords, reset links, the parameter registry.
 - **Phone scanner** — a `scan_`-prefixed session token bound to one (user, team).

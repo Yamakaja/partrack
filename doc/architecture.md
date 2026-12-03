@@ -97,7 +97,7 @@ internal/
                       #   writeJSON() / writeError() helpers
     auth.go           # Login, OIDC, session/token management
     teams.go          # Team CRUD + membership
-    members.go        # Team member add/update/remove, user deactivation
+    members.go        # Team member add/update/remove (roster only; account actions are admin.go)
     admin.go          # Instance-level user management, password reset links
     preferences.go    # User preferences (opaque JSONB)
     sessions.go       # List/revoke sessions

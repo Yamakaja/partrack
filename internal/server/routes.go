@@ -463,11 +463,13 @@ func registerRoutes(r chi.Router, h *handler.Handler, mw *middleware.Middleware)
 
 					r.Patch("/", h.UpdateTeam)
 
-					// Members (roster read is viewer+)
+					// Members (roster read is viewer+). A team admin manages membership
+					// only: add an existing user, change a role, remove. Account actions
+					// (create, deactivate, passwords, profile) are /admin/users, instance
+					// admins only.
 					r.Post("/members", h.AddMember)
 					r.Patch("/members/{userId}", h.UpdateMember)
 					r.Delete("/members/{userId}", h.RemoveMember)
-					r.Post("/members/{userId}/deactivate", h.DeactivateUser)
 
 					// Distributor configs (list is viewer+, redacted below admin)
 					r.Put("/distributor-configs/{distributorId}", h.UpsertDistributorConfig)

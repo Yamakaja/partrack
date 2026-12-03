@@ -108,17 +108,6 @@ func (q *Queries) CreateTeamMembership(ctx context.Context, arg CreateTeamMember
 	return i, err
 }
 
-const deactivateUser = `-- name: DeactivateUser :exec
-UPDATE users
-SET is_active = FALSE
-WHERE id = $1
-`
-
-func (q *Queries) DeactivateUser(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deactivateUser, id)
-	return err
-}
-
 const getMembershipDetail = `-- name: GetMembershipDetail :one
 SELECT role, directory_managed
 FROM team_memberships
