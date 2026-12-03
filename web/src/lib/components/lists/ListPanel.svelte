@@ -1227,6 +1227,7 @@
     {teamId}
     listName={detail.name}
     shared={detail.shared}
+    canArchive={canManage}
     items={scoped}
     bind:open={checkoutOpen}
     oncomplete={handleCheckoutComplete}
