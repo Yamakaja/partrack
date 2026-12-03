@@ -364,7 +364,7 @@ Secondary metadata (not a badge — just informational text) uses muted foregrou
 
 ## Inline Object References
 
-Name a part, order, build, project, revision or storage location inside text or a cell with `ObjectRef` (or its part preset `PartRef`) in `web/src/lib/components/objectref/`. It renders the label, a status dot when the state matters, and a hover card.
+Name a part, order, build, project, revision, storage location or checkout inside text or a cell with `ObjectRef` (or its part preset `PartRef`) in `web/src/lib/components/objectref/`. It renders the label, a status dot when the state matters, and a hover card.
 
 **The dotted underline means "this navigates" and nothing else.** A ref that has a route is a link with a dotted underline that turns solid on hover. A ref with no route — `link={false}` inside a row that is already clickable, or a revision whose project isn't known — is plain text. Its hover card still opens, but it must not look like a link. For a revision, pass `parentId` (the project id) so it can be routed.
 

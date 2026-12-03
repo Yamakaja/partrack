@@ -168,16 +168,57 @@ func (q *Queries) GetCheckout(ctx context.Context, arg GetCheckoutParams) (GetCh
 
 const getCheckoutLineItems = `-- name: GetCheckoutLineItems :many
 SELECT
+    gcli.id,
     gcli.part_id,
     p.mpn AS part_mpn,
+    p.manufacturer AS part_manufacturer,
+    p.short_description AS part_short_description,
+    p.description AS part_description,
+    p.lifecycle_status AS part_lifecycle_status,
+    p.image_url AS part_image_url,
     gcli.quantity,
-    sa.id AS stock_adjustment_id
+    ie.id AS inventory_entry_id,
+    sl.id AS storage_location_id,
+    sl.label AS storage_location_label,
+    wd.id AS stock_adjustment_id,
+    rc.id AS reconcile_adjustment_id,
+    -- Zero when there was no reconciliation; reconcile_adjustment_id says which.
+    COALESCE(rc.delta, 0)::int AS reconcile_delta,
+    COALESCE(rc.reconcile_to, 0)::int AS reconcile_to
 FROM general_checkout_line_items gcli
+JOIN general_checkouts gc ON gc.id = gcli.general_checkout_id
 JOIN parts p ON p.id = gcli.part_id
-LEFT JOIN inventory_entries ie ON ie.part_id = gcli.part_id AND ie.team_id = $2
-LEFT JOIN stock_adjustments sa ON sa.general_checkout_id = $1 AND sa.inventory_entry_id = ie.id
-WHERE gcli.general_checkout_id = $1
-ORDER BY gcli.part_id
+LEFT JOIN inventory_entries ie ON ie.part_id = gcli.part_id AND ie.team_id = gc.team_id
+LEFT JOIN storage_locations sl ON sl.id = ie.storage_location_id
+LEFT JOIN LATERAL (
+    SELECT sa.id
+    FROM stock_adjustments sa
+    WHERE sa.general_checkout_id = gc.id
+      AND sa.inventory_entry_id = ie.id
+      AND sa.delta = -gcli.quantity
+    ORDER BY sa.id
+    LIMIT 1
+) wd ON TRUE
+LEFT JOIN LATERAL (
+    SELECT r.id, r.delta,
+           ie.quantity_on_hand - COALESCE((
+               SELECT SUM(later.delta)::int
+                 FROM stock_adjustments later
+                WHERE later.inventory_entry_id = r.inventory_entry_id
+                  AND later.id > r.id), 0) AS reconcile_to
+    FROM stock_adjustments r
+    WHERE r.inventory_entry_id = ie.id
+      AND r.adjusted_at = gc.performed_at
+      AND r.created_by = gc.performed_by
+      AND r.delta > 0
+      AND r.general_checkout_id IS NULL
+      AND r.order_line_item_id IS NULL
+      AND r.build_id IS NULL
+    ORDER BY r.id
+    LIMIT 1
+) rc ON TRUE
+WHERE gcli.general_checkout_id = $1 AND gc.team_id = $2
+ORDER BY gcli.id
 `
 
 type GetCheckoutLineItemsParams struct {
@@ -186,12 +227,36 @@ type GetCheckoutLineItemsParams struct {
 }
 
 type GetCheckoutLineItemsRow struct {
-	PartID            pgtype.UUID `json:"part_id"`
-	PartMpn           *string     `json:"part_mpn"`
-	Quantity          int32       `json:"quantity"`
-	StockAdjustmentID pgtype.UUID `json:"stock_adjustment_id"`
+	ID                    pgtype.UUID         `json:"id"`
+	PartID                pgtype.UUID         `json:"part_id"`
+	PartMpn               *string             `json:"part_mpn"`
+	PartManufacturer      *string             `json:"part_manufacturer"`
+	PartShortDescription  *string             `json:"part_short_description"`
+	PartDescription       *string             `json:"part_description"`
+	PartLifecycleStatus   PartLifecycleStatus `json:"part_lifecycle_status"`
+	PartImageUrl          *string             `json:"part_image_url"`
+	Quantity              int32               `json:"quantity"`
+	InventoryEntryID      pgtype.UUID         `json:"inventory_entry_id"`
+	StorageLocationID     pgtype.UUID         `json:"storage_location_id"`
+	StorageLocationLabel  *string             `json:"storage_location_label"`
+	StockAdjustmentID     pgtype.UUID         `json:"stock_adjustment_id"`
+	ReconcileAdjustmentID pgtype.UUID         `json:"reconcile_adjustment_id"`
+	ReconcileDelta        int32               `json:"reconcile_delta"`
+	ReconcileTo           int32               `json:"reconcile_to"`
 }
 
+// One row per line item, in the order they were recorded. Part identity comes
+// from the catalog; storage is the inventory entry's *current* location (the
+// ledger does not snapshot where stock was taken from).
+//
+// The ledger has no line-item reference, so each line is matched to its
+// withdrawal by entry + delta (LIMIT 1 keeps a part listed twice from
+// multiplying rows). The reconciliation a checkout may apply first is a manual
+// adjustment, written in the same transaction: same entry, same author, an
+// adjusted_at equal to performed_at (NOW() is fixed per transaction) and no
+// source reference. reconcile_to is the count the user observed: the entry's
+// balance right after that correction, i.e. today's quantity_on_hand less every
+// ledger movement since (uuidv7 ids order the ledger).
 func (q *Queries) GetCheckoutLineItems(ctx context.Context, arg GetCheckoutLineItemsParams) ([]GetCheckoutLineItemsRow, error) {
 	rows, err := q.db.Query(ctx, getCheckoutLineItems, arg.GeneralCheckoutID, arg.TeamID)
 	if err != nil {
@@ -202,10 +267,67 @@ func (q *Queries) GetCheckoutLineItems(ctx context.Context, arg GetCheckoutLineI
 	for rows.Next() {
 		var i GetCheckoutLineItemsRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.PartID,
 			&i.PartMpn,
+			&i.PartManufacturer,
+			&i.PartShortDescription,
+			&i.PartDescription,
+			&i.PartLifecycleStatus,
+			&i.PartImageUrl,
 			&i.Quantity,
+			&i.InventoryEntryID,
+			&i.StorageLocationID,
+			&i.StorageLocationLabel,
 			&i.StockAdjustmentID,
+			&i.ReconcileAdjustmentID,
+			&i.ReconcileDelta,
+			&i.ReconcileTo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getCheckoutsByIDs = `-- name: GetCheckoutsByIDs :many
+SELECT gc.id, gc.performed_at, gc.reason,
+       (SELECT COUNT(*) FROM general_checkout_line_items li WHERE li.general_checkout_id = gc.id) AS item_count
+FROM general_checkouts gc
+WHERE gc.team_id = $1 AND gc.id = ANY($2::uuid[])
+`
+
+type GetCheckoutsByIDsParams struct {
+	TeamID pgtype.UUID   `json:"team_id"`
+	Ids    []pgtype.UUID `json:"ids"`
+}
+
+type GetCheckoutsByIDsRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	PerformedAt pgtype.Timestamptz `json:"performed_at"`
+	Reason      *string            `json:"reason"`
+	ItemCount   int64              `json:"item_count"`
+}
+
+// Batch resolver for checkout object refs (activity subjects, note chips).
+func (q *Queries) GetCheckoutsByIDs(ctx context.Context, arg GetCheckoutsByIDsParams) ([]GetCheckoutsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, getCheckoutsByIDs, arg.TeamID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCheckoutsByIDsRow
+	for rows.Next() {
+		var i GetCheckoutsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PerformedAt,
+			&i.Reason,
+			&i.ItemCount,
 		); err != nil {
 			return nil, err
 		}

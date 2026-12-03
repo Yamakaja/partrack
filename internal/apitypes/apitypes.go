@@ -1155,16 +1155,40 @@ type CheckoutListItem struct {
 
 // CheckoutLineItem is one part withdrawn by a general checkout, with the ledger
 // entry the withdrawal produced.
+//
+// The part fields carry its identity so a client can name it without a second
+// lookup. InventoryEntryID and the storage fields describe the team's entry for
+// the part *now* (null when the team has none — a checkout of an untracked part
+// deducts nothing, so StockAdjustmentID is null too); storage is the entry's
+// current location, since the ledger doesn't record where stock was taken from.
+//
+// ReconcileTo/ReconcileDelta are set when the checkout first corrected the
+// recorded count up to what was physically there: ReconcileTo is the observed
+// count, ReconcileDelta the correction (> 0). Both null otherwise.
 type CheckoutLineItem struct {
-	PartID            string  `json:"part_id"`
-	PartMpn           *string `json:"part_mpn"`
-	Quantity          int32   `json:"quantity"`
-	StockAdjustmentID *string `json:"stock_adjustment_id"`
+	ID                   string  `json:"id"`
+	PartID               string  `json:"part_id"`
+	PartMpn              *string `json:"part_mpn"`
+	PartManufacturer     *string `json:"part_manufacturer"`
+	PartShortDescription *string `json:"part_short_description"`
+	PartDescription      *string `json:"part_description"`
+	PartLifecycleStatus  string  `json:"part_lifecycle_status"`
+	PartImageURL         *string `json:"part_image_url"`
+	Quantity             int32   `json:"quantity"`
+	InventoryEntryID     *string `json:"inventory_entry_id"`
+	StorageLocationID    *string `json:"storage_location_id"`
+	StorageLocationLabel *string `json:"storage_location_label"`
+	StockAdjustmentID    *string `json:"stock_adjustment_id"`
+	ReconcileTo          *int32  `json:"reconcile_to"`
+	ReconcileDelta       *int32  `json:"reconcile_delta"`
 }
 
-// CheckoutDetail is GET …/checkouts/{checkoutId}.
+// CheckoutDetail is GET …/checkouts/{checkoutId}. Label is the checkout's
+// display identity (objectref.CheckoutLabel), the same string the object-refs
+// resolver returns, so the page and every reference to it agree.
 type CheckoutDetail struct {
 	ID                     string             `json:"id"`
+	Label                  string             `json:"label"`
 	PerformedAt            string             `json:"performed_at"`
 	Reason                 *string            `json:"reason"`
 	PerformedByDisplayName string             `json:"performed_by_display_name"`

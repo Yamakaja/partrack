@@ -256,21 +256,59 @@ export interface BuildConsumedItem {
   quantity_deducted: number;
 }
 
-export interface GeneralCheckout {
+// General checkouts — mirror apitypes.CheckoutListItem / CheckoutDetail.
+
+/** One row of GET /teams/{teamId}/checkouts. */
+export interface CheckoutListItem {
   id: string;
-  team_id: string;
-  checked_out_at: string;
-  notes: string | null;
-  created_by_display_name: string;
-  items: CheckoutItem[];
+  performed_at: string;
+  reason: string | null;
+  performed_by_display_name: string;
+  item_count: number;
 }
 
-export interface CheckoutItem {
+/**
+ * One part a checkout withdrew. Inventory/storage describe the team's entry for
+ * the part now (null when it has none); storage is its *current* location.
+ * reconcile_to/reconcile_delta are set when the checkout first corrected the
+ * recorded count up to the observed one.
+ */
+export interface CheckoutLineItem {
   id: string;
   part_id: string;
   part_mpn: string | null;
+  part_manufacturer: string | null;
+  part_short_description: string | null;
+  part_description: string | null;
+  part_lifecycle_status: string;
+  part_image_url: string | null;
   quantity: number;
-  inventory_entry_id: string;
+  inventory_entry_id: string | null;
+  storage_location_id: string | null;
+  storage_location_label: string | null;
+  stock_adjustment_id: string | null;
+  reconcile_to: number | null;
+  reconcile_delta: number | null;
+}
+
+/** GET /teams/{teamId}/checkouts/{checkoutId}. */
+export interface CheckoutDetail {
+  id: string;
+  /** Display identity, the same one the object-refs resolver returns. */
+  label: string;
+  performed_at: string;
+  reason: string | null;
+  performed_by_display_name: string;
+  items: CheckoutLineItem[];
+}
+
+/** POST /teams/{teamId}/checkouts → 201. */
+export interface CheckoutCreated {
+  id: string;
+  performed_at: string;
+  reason: string | null;
+  items: { part_id: string; quantity: number; adjusted: boolean }[];
+  reservation_warnings: unknown[];
 }
 
 export interface PartShortfall {

@@ -147,6 +147,66 @@ func TestListObjectRefs_CrossTeamIsolation(t *testing.T) {
 	}
 }
 
+// A checkout resolves to its date-and-purpose label and its detail page, and a
+// foreign team's checkout does not resolve at all.
+func TestListObjectRefs_Checkout(t *testing.T) {
+	t.Cleanup(func() { testutil.Truncate(t, testDB) })
+
+	userID := testutil.CreateUser(t, testDB, "objref-co@example.com", "pw", "Obj")
+	teamID := testutil.CreateTeam(t, testDB, userID, "member", "Obj Team")
+	token := testutil.CreateSession(t, testDB, userID)
+	partID := testutil.CreatePart(t, testDB, "global", "OBJ-CO-01", nil)
+
+	newCheckout := func(team, tok string, reason any) string {
+		t.Helper()
+		body, status := testutil.Do(t, testEnv.Server, http.MethodPost,
+			fmt.Sprintf("/api/v1/teams/%s/checkouts", team),
+			map[string]any{"reason": reason, "items": []any{
+				map[string]any{"part_id": partID, "quantity": 1},
+				map[string]any{"part_id": partID, "quantity": 2},
+			}}, tok)
+		if status != http.StatusCreated {
+			t.Fatalf("create checkout: expected 201, got %d: %v", status, body)
+		}
+		return body["id"].(string)
+	}
+	withReason := newCheckout(teamID, token, "Bench repair")
+	noReason := newCheckout(teamID, token, nil)
+
+	otherID := testutil.CreateUser(t, testDB, "objref-co-other@example.com", "pw", "Other")
+	otherTeamID := testutil.CreateTeam(t, testDB, otherID, "member", "Other Team")
+	foreign := newCheckout(otherTeamID, testutil.CreateSession(t, testDB, otherID), "Secret")
+
+	body, status := testutil.Do(t, testEnv.Server, http.MethodGet,
+		fmt.Sprintf("/api/v1/teams/%s/object-refs?checkout=%s,%s,%s", teamID, withReason, noReason, foreign),
+		nil, token)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %v", status, body)
+	}
+	objects := objectsFrom(t, body)
+
+	if _, ok := objects[foreign]; ok {
+		t.Errorf("another team's checkout resolved: %v", objects[foreign])
+	}
+	for id, wantSuffix := range map[string]string{withReason: " · Bench repair", noReason: " · 2 items"} {
+		obj, ok := objects[id]
+		if !ok {
+			t.Errorf("checkout %s not resolved", id)
+			continue
+		}
+		label, _ := obj["label"].(string)
+		if obj["kind"] != "checkout" || !strings.HasPrefix(label, "Checkout · ") || !strings.HasSuffix(label, wantSuffix) {
+			t.Errorf("checkout %s: kind=%v label=%q, want a checkout labelled …%s", id, obj["kind"], label, wantSuffix)
+		}
+		if want := fmt.Sprintf("/teams/%s/checkouts/%s", teamID, id); obj["href"] != want {
+			t.Errorf("checkout %s: href = %v, want %s", id, obj["href"], want)
+		}
+		if obj["qualifier"] != id[:8] {
+			t.Errorf("checkout %s: qualifier = %v, want the short id", id, obj["qualifier"])
+		}
+	}
+}
+
 // An id that no longer exists is absent rather than an error — a note outlives
 // the object it links to, and the chip renders as unresolved.
 func TestListObjectRefs_UnknownIDIsOmitted(t *testing.T) {

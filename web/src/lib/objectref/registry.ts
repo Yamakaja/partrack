@@ -1,4 +1,4 @@
-import { Cpu, FolderKanban, GitBranch, ShoppingCart, Hammer, Box } from 'lucide-svelte';
+import { Cpu, FolderKanban, GitBranch, ShoppingCart, Hammer, Box, PackageMinus } from 'lucide-svelte';
 import type { ObjectKind } from '$lib/types/objectRef.js';
 
 // How each object kind is *presented*. The kind union and wire contract live in
@@ -22,6 +22,7 @@ export const KIND_META: Record<ObjectKind, KindMeta> = {
   order: { label: 'Order', icon: ShoppingCart, mono: true },
   build: { label: 'Build', icon: Hammer, mono: false },
   storage: { label: 'Storage location', icon: Box, mono: false },
+  checkout: { label: 'Checkout', icon: PackageMinus, mono: false },
 };
 
 export function kindIcon(kind: string): LucideIcon {
@@ -144,6 +145,8 @@ export function objectHref(kind: ObjectKind, teamId: string, id: string, parentI
       return `${base}/builds/${id}`;
     case 'storage':
       return `${base}/storage/${id}`;
+    case 'checkout':
+      return `${base}/checkouts/${id}`;
     case 'revision':
       return parentId ? `${base}/projects/${parentId}/revisions/${id}` : null;
     default:

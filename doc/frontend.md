@@ -144,6 +144,7 @@ web/
         Builds.svelte             ← "/teams/:teamId/builds"
         BuildDetail.svelte        ← "/teams/:teamId/builds/:buildId"
         Checkouts.svelte          ← "/teams/:teamId/checkouts"
+        CheckoutDetail.svelte     ← "/teams/:teamId/checkouts/:checkoutId"
         settings/
           Distributors.svelte     ← "/teams/:teamId/settings/distributors"
           Members.svelte          ← "/teams/:teamId/settings/members"
@@ -201,7 +202,8 @@ No third-party router dependency.
 | `/teams/:teamId/orders/:orderId` | `OrderDetail.svelte` | V | Order detail, receive items (P+) |
 | `/teams/:teamId/builds` | `Builds.svelte` | V | Build event history |
 | `/teams/:teamId/builds/:buildId` | `BuildDetail.svelte` | V | Build detail, stock deductions |
-| `/teams/:teamId/checkouts` | `Checkouts.svelte` | V | General checkout history |
+| `/teams/:teamId/checkouts` | `Checkouts.svelte` | V | General checkout history; rows open the detail page |
+| `/teams/:teamId/checkouts/:checkoutId` | `CheckoutDetail.svelte` | V | Read-only checkout: who/when/why, count corrections, items with current storage |
 | `/teams/:teamId/settings` | `Team.svelte` | A | Team name/description |
 | `/teams/:teamId/settings/members` | `Members.svelte` | A | Member list, add/remove, change role |
 | `/teams/:teamId/settings/distributors` | `Distributors.svelte` | A | Enable/configure distributors |

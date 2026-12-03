@@ -179,6 +179,22 @@ func (h *Handler) resolveObjectSummaries(
 					Href:  objectref.Href(objectref.KindStorage, tid, id, ""),
 				}
 			}
+
+		case objectref.KindCheckout:
+			rows, err := h.Queries.GetCheckoutsByIDs(ctx, dbgen.GetCheckoutsByIDsParams{Ids: pg, TeamID: teamID})
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				id := r.ID.String()
+				out[id] = objectref.Summary{
+					Kind:      objectref.KindCheckout,
+					ID:        id,
+					Label:     objectref.CheckoutLabel(r.PerformedAt.Time, r.Reason, r.ItemCount),
+					Qualifier: objectref.ShortID(id),
+					Href:      objectref.Href(objectref.KindCheckout, tid, id, ""),
+				}
+			}
 		}
 	}
 	return out, nil

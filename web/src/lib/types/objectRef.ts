@@ -2,9 +2,9 @@
 // these strings are a contract shared by note markdown directives, activity-log
 // subject types, and the object-refs endpoint's query parameters.
 
-export type ObjectKind = 'part' | 'project' | 'revision' | 'order' | 'build' | 'storage';
+export type ObjectKind = 'part' | 'project' | 'revision' | 'order' | 'build' | 'storage' | 'checkout';
 
-export const OBJECT_KINDS: ObjectKind[] = ['part', 'project', 'revision', 'order', 'build', 'storage'];
+export const OBJECT_KINDS: ObjectKind[] = ['part', 'project', 'revision', 'order', 'build', 'storage', 'checkout'];
 
 /**
  * A render-ready reference to one object: enough to draw an inline ref or a

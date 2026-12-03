@@ -329,10 +329,7 @@
                 {#each usage.checkouts as c (c.checkout_id)}
                   <tr class="border-b border-border last:border-0">
                     <td class={td}>
-                      <!-- Checkouts have no detail page; the list is where they live. -->
-                      <a href="/teams/{teamId}/checkouts" use:linkAction class="hover:underline" title={new Date(c.performed_at).toLocaleString()}>
-                        {fmtDate(c.performed_at)}
-                      </a>
+                      <ObjectRef kind="checkout" id={c.checkout_id} {teamId} label={fmtDate(c.performed_at)} />
                     </td>
                     <td class={td}>{c.performed_by_display_name}</td>
                     <td class="px-3 py-2 max-w-[24rem] truncate" title={c.reason ?? ''}>

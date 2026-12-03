@@ -1,9 +1,9 @@
 import { request, qs } from './client.js';
-import type { GeneralCheckout } from '$lib/types/orders.js';
+import type { CheckoutCreated, CheckoutDetail, CheckoutListItem } from '$lib/types/orders.js';
 import type { PaginatedResponse } from '$lib/types/common.js';
 
 export function listCheckouts(teamId: string, params: { limit?: number; offset?: number } = {}) {
-  return request<PaginatedResponse<GeneralCheckout>>('GET', `/api/v1/teams/${teamId}/checkouts?${qs(params)}`);
+  return request<PaginatedResponse<CheckoutListItem>>('GET', `/api/v1/teams/${teamId}/checkouts?${qs(params)}`);
 }
 
 export interface InsufficientCheckoutItem {
@@ -20,9 +20,18 @@ export function createCheckout(teamId: string, body: {
   reason?: string;
   items: { inventory_entry_id?: string; part_id?: string; quantity: number; reconcile_to?: number }[];
 }) {
-  return request<GeneralCheckout>('POST', `/api/v1/teams/${teamId}/checkouts`, body);
+  return request<CheckoutCreated>('POST', `/api/v1/teams/${teamId}/checkouts`, body);
 }
 
 export function getCheckout(teamId: string, checkoutId: string) {
-  return request<GeneralCheckout>('GET', `/api/v1/teams/${teamId}/checkouts/${checkoutId}`);
+  return request<CheckoutDetail>('GET', `/api/v1/teams/${teamId}/checkouts/${checkoutId}`);
+}
+
+/**
+ * Query key for one checkout. Shared by the detail page and the hover card, so
+ * hovering warms navigation; it sits under ['checkouts', teamId], so the
+ * checkout_changed SSE invalidation reaches it.
+ */
+export function checkoutQueryKey(teamId: string, checkoutId: string) {
+  return ['checkouts', teamId, 'detail', checkoutId] as const;
 }

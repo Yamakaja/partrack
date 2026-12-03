@@ -1,6 +1,10 @@
 package objectref
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Canonical human handles for the entities an activity row can point at.
 //
@@ -78,6 +82,28 @@ func PartLabel(mpn, shortDescription, description *string) string {
 	}
 	return ""
 }
+
+// CheckoutLabel identifies a general checkout. A checkout has no name or number,
+// so it is identified by when it happened plus what it was for — the reason
+// when one was given, otherwise how much it took. The date is the UTC calendar
+// day; labels are formatted server-side and have no reader time zone.
+//
+//	Checkout · Dec 3, 2026 · Bench repair
+//	Checkout · Dec 3, 2026 · 3 items
+func CheckoutLabel(performedAt time.Time, reason *string, itemCount int64) string {
+	label := "Checkout · " + performedAt.UTC().Format("Jan 2, 2006")
+	if r := strings.TrimSpace(derefStr(reason)); r != "" {
+		return label + " · " + r
+	}
+	if itemCount == 1 {
+		return label + " · 1 item"
+	}
+	return label + " · " + strconv.FormatInt(itemCount, 10) + " items"
+}
+
+// ShortID returns the first group of a UUID — the 8-char handle detail pages
+// and list ID columns show.
+func ShortID(id string) string { return shortID(id) }
 
 // shortID returns the first group of a UUID ("0f3a9c21-…" → "0f3a9c21"),
 // matching the 8-char handle the order detail page shows.

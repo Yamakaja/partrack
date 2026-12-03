@@ -106,7 +106,7 @@ The **Usage** section answers "what depends on this part?" before you mark it ob
 - **Projects** — every BOM line that names the part: project, revision (with an *active* pill on the project's active revision), designators, quantity per board, and its role — **Primary** when the line resolves to this part, or **Substitute #N for** another part when it is the line's Nth-priority approved substitute. By default only each project's active revision is listed; tick **Include superseded revisions** to see older revisions too. The tab's count covers active revisions only.
 - **Orders** — every order line for any of the part's listings, newest first and in every status, drafts and cancelled orders included: distributor and SKU, status, the date the order was placed, received versus ordered, and the unit price on the order.
 - **Builds** — every build that reserved the part, picked it as a substitute, or consumed it from stock, with what the build did with it ("5 reserved", "20 consumed", "2 consumed (as substitute)").
-- **Checkouts** — general checkouts that withdrew the part: when, by whom, why, and how many. Click a date to open the Checkouts page.
+- **Checkouts** — general checkouts that withdrew the part: when, by whom, why, and how many. Click a date to open that checkout.
 - **Cart & lists** — how many are waiting in the team cart (and on which listing), and which lists contain the part — your own, plus lists teammates have shared with the team (marked with the owner's name) — with the quantity and whether it is checked off. Click a list to open it in the list panel. Other members' private lists never appear here.
 
 ### Editing a part
@@ -344,9 +344,18 @@ If the system shows less stock than you are trying to withdraw, a **Stock Count 
 
 The checkout creates a negative stock adjustment for each line item, linked to the checkout record as its source.
 
-Checkout records appear in the Checkouts list. Click a row to see its details (date, who performed it, line items, and the stock adjustment records it created).
-
 Required role: **member** or above.
+
+### Viewing a checkout
+
+Checkout records appear in the Checkouts list, newest first. Click a row to open the checkout's own page. The activity feed links each "Checked out …" entry to that page, and so does the **Checkouts** tab of a part's Usage panel. Hovering any of those links shows a preview: who checked out, when, why, and the first few parts.
+
+The checkout page is read-only — a checkout is a record of what happened and can't be edited. It shows:
+
+- **When and by whom** the checkout was recorded, its **reason**, and its short ID (the one the activity feed names it by).
+- **Parts** and **Units withdrawn** totals.
+- An **Items** table: each part, the quantity taken, and where the part is **stored** now. The storage column shows the part's current location, not necessarily where it was taken from, since the ledger doesn't record that. A part your team had no inventory entry for shows **not deducted** under its quantity: the checkout recorded it but took nothing off the books.
+- If the checkout first corrected a stock count (the Stock Count Mismatch dialog above), a notice says so and a **Count corrected** column shows the recorded count and the count you entered, e.g. `2 → 8 (+6)`.
 
 ### Reservation warnings
 

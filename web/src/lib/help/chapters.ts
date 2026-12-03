@@ -43,6 +43,7 @@ export const CHAPTERS: Chapter[] = [
       '/teams/:teamId/parts',
       '/teams/:teamId/parts/:partId',
       '/teams/:teamId/checkouts',
+      '/teams/:teamId/checkouts/:checkoutId',
     ],
   },
   {

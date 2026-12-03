@@ -8,15 +8,17 @@
   import EmptyState from '$lib/components/common/EmptyState.svelte';
   import DateDisplay from '$lib/components/common/DateDisplay.svelte';
   import Pagination from '$lib/components/common/Pagination.svelte';
-  import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '$lib/components/ui/table/index.js';
+  import { DataTable, LocalDataSource } from '$lib/components/table/index.js';
+  import type { ColumnSpec } from '$lib/components/table/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Dialog } from 'bits-ui';
-  import { currentRoute } from '$lib/router/index.svelte.js';
+  import { navigate } from '$lib/router/index.svelte.js';
   import { pushToast } from '$lib/stores/toasts.svelte.js';
   import { Plus, Trash2 } from 'lucide-svelte';
   import type { InventoryEntry } from '$lib/types/inventory.js';
+  import type { CheckoutListItem } from '$lib/types/orders.js';
 
   let { teamId }: { teamId: string } = $props();
 
@@ -186,23 +188,36 @@
     await submitCheckout(reconcileMap);
   }
 
-  // A checkout has no page of its own, so references to one (the activity feed)
-  // land here with ?highlight=<id>; mark that row and bring it into view.
-  const highlightId = $derived.by(() => {
-    void currentRoute().id;
-    return new URLSearchParams(window.location.search).get('highlight');
-  });
-  $effect(() => {
-    if (!highlightId || !checkoutsQuery.data) return;
-    document
-      .querySelector(`[data-checkout-id="${CSS.escape(highlightId)}"]`)
-      ?.scrollIntoView({ block: 'center' });
-  });
-
-  function shortId(id: string): string {
-    return id.slice(0, 8);
-  }
+  // Paging is server-side (limit/offset); the table sorts and exports the page
+  // it is showing.
+  const columns: ColumnSpec<CheckoutListItem>[] = [
+    { key: 'id', header: 'ID', type: 'text', sortable: false, width: '7rem' },
+    {
+      key: 'performed_at', header: 'Checked Out', type: 'date',
+      exportValue: (row) => new Date(row.performed_at).toISOString(),
+    },
+    { key: 'reason', header: 'Reason', type: 'text' },
+    { key: 'performed_by_display_name', header: 'By', type: 'text' },
+    { key: 'item_count', header: 'Items', type: 'numeric', align: 'right' },
+  ];
+  const source = new LocalDataSource<CheckoutListItem>(() => checkoutsQuery.data?.items ?? [], columns);
 </script>
+
+{#snippet renderId(value: unknown, _row: CheckoutListItem)}
+  <span class="font-mono text-xs text-muted-foreground">{String(value).slice(0, 8)}</span>
+{/snippet}
+
+{#snippet renderPerformedAt(value: unknown, _row: CheckoutListItem)}
+  <DateDisplay value={String(value)} />
+{/snippet}
+
+{#snippet renderReason(value: unknown, _row: CheckoutListItem)}
+  {#if value}
+    <span class="block max-w-[28rem] truncate" title={String(value)}>{value}</span>
+  {:else}
+    <span class="text-muted-foreground">—</span>
+  {/if}
+{/snippet}
 
 <div class="flex flex-col h-full">
   <Topbar title="Checkouts">
@@ -232,31 +247,13 @@
           {/snippet}
         </EmptyState>
       {:else}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>ID</TableHead>
-              <TableHead>Created By</TableHead>
-              <TableHead># Items</TableHead>
-              <TableHead>Checked Out At</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {#each data.items as checkout (checkout.id)}
-              <TableRow
-                class={checkout.id === highlightId ? 'bg-accent' : ''}
-                data-checkout-id={checkout.id}
-              >
-                <TableCell class="font-mono text-xs text-muted-foreground">{shortId(checkout.id)}</TableCell>
-                <TableCell class="font-medium">{checkout.created_by_display_name}</TableCell>
-                <TableCell class="text-muted-foreground">{checkout.items?.length ?? 0}</TableCell>
-                <TableCell>
-                  <DateDisplay value={checkout.checked_out_at} />
-                </TableCell>
-              </TableRow>
-            {/each}
-          </TableBody>
-        </Table>
+        <DataTable
+          {source}
+          getRowKey={(c) => c.id}
+          onRowClick={(c) => navigate(`/teams/${teamId}/checkouts/${c.id}`)}
+          renderers={{ id: renderId, performed_at: renderPerformedAt, reason: renderReason }}
+          exportFilename="checkouts.csv"
+        />
         <Pagination
           total={data.total}
           {limit}

@@ -137,7 +137,7 @@ const typeLabel: Record<string, string> = {
   project: 'the project',
   revision: 'the revision',
   storage: 'the location',
-  checkout: 'a checkout',
+  checkout: 'the checkout',
 };
 
 // Rows recorded before an event carried a ref kept only its id, in values.
@@ -166,8 +166,6 @@ function isObjectKind(t: string): t is ObjectKind {
 // revision whose project isn't known) — it then renders as unlinked text.
 export function routeForRef(ref: RefShape, teamId: string): string | null {
   if (isObjectKind(ref.type)) return objectHref(ref.type, teamId, ref.id, ref.parent?.id);
-  // A checkout has no page of its own; its list highlights it.
-  if (ref.type === 'checkout') return `/teams/${teamId}/checkouts?highlight=${encodeURIComponent(ref.id)}`;
   return null;
 }
 

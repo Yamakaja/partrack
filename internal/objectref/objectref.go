@@ -30,10 +30,11 @@ const (
 	KindOrder    Kind = "order"
 	KindBuild    Kind = "build"
 	KindStorage  Kind = "storage"
+	KindCheckout Kind = "checkout"
 )
 
 // Kinds is every resolvable kind, in the order they read best in a mixed list.
-var Kinds = []Kind{KindPart, KindProject, KindRevision, KindOrder, KindBuild, KindStorage}
+var Kinds = []Kind{KindPart, KindProject, KindRevision, KindOrder, KindBuild, KindStorage, KindCheckout}
 
 // Valid reports whether s names a resolvable kind.
 func Valid(s string) bool {
@@ -78,6 +79,8 @@ func Href(kind Kind, teamID, id, parentID string) string {
 		return base + "/builds/" + id
 	case KindStorage:
 		return base + "/storage/" + id
+	case KindCheckout:
+		return base + "/checkouts/" + id
 	}
 	return ""
 }

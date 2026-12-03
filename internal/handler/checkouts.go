@@ -12,6 +12,7 @@ import (
 	"github.com/Yamakaja/partrack/internal/activity"
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/middleware"
+	"github.com/Yamakaja/partrack/internal/objectref"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -385,10 +386,11 @@ func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request) {
 		TeamID: teamID,
 		Action: "checkout.created",
 		Feed:   activity.FeedTeam,
-		// Checkouts have no detail page; the feed links the subject to the
-		// checkouts list, which highlights it. Labelled by the short id the
-		// list shows in its ID column.
-		Subject: &activity.Ref{Type: "checkout", ID: checkout.ID.String(), Label: "checkout " + checkout.ID.String()[:8]},
+		// The subject links to the checkout's detail page. Its snapshot label
+		// is the short id the detail page and list show, not the full
+		// objectref.CheckoutLabel: the sentence already carries the count and
+		// reason, and the row its time, so repeating them would read twice.
+		Subject: &activity.Ref{Type: string(objectref.KindCheckout), ID: checkout.ID.String(), Label: "checkout " + objectref.ShortID(checkout.ID.String())},
 		Values:  checkoutValues,
 		Summary: checkoutSummary,
 	})
@@ -442,16 +444,31 @@ func (h *Handler) GetCheckout(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]apitypes.CheckoutLineItem, len(lineItems))
 	for i, li := range lineItems {
-		items[i] = apitypes.CheckoutLineItem{
-			PartID:            li.PartID.String(),
-			PartMpn:           li.PartMpn,
-			Quantity:          li.Quantity,
-			StockAdjustmentID: uuidPtrString(li.StockAdjustmentID),
+		item := apitypes.CheckoutLineItem{
+			ID:                   li.ID.String(),
+			PartID:               li.PartID.String(),
+			PartMpn:              li.PartMpn,
+			PartManufacturer:     li.PartManufacturer,
+			PartShortDescription: li.PartShortDescription,
+			PartDescription:      li.PartDescription,
+			PartLifecycleStatus:  string(li.PartLifecycleStatus),
+			PartImageURL:         li.PartImageUrl,
+			Quantity:             li.Quantity,
+			InventoryEntryID:     uuidPtrString(li.InventoryEntryID),
+			StorageLocationID:    uuidPtrString(li.StorageLocationID),
+			StorageLocationLabel: li.StorageLocationLabel,
+			StockAdjustmentID:    uuidPtrString(li.StockAdjustmentID),
 		}
+		if li.ReconcileAdjustmentID.Valid {
+			to, delta := li.ReconcileTo, li.ReconcileDelta
+			item.ReconcileTo, item.ReconcileDelta = &to, &delta
+		}
+		items[i] = item
 	}
 
 	writeJSON(w, http.StatusOK, apitypes.CheckoutDetail{
 		ID:                     checkout.ID.String(),
+		Label:                  objectref.CheckoutLabel(checkout.PerformedAt.Time, checkout.Reason, int64(len(items))),
 		PerformedAt:            checkout.PerformedAt.Time.UTC().Format(time.RFC3339),
 		Reason:                 checkout.Reason,
 		PerformedByDisplayName: checkout.PerformedByDisplayName,

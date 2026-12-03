@@ -1,6 +1,9 @@
 package objectref
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func strp(s string) *string { return &s }
 
@@ -65,5 +68,41 @@ func TestPartLabel(t *testing.T) {
 				t.Errorf("PartLabel() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestCheckoutLabel(t *testing.T) {
+	// 23:30 CET is 22:30 UTC the same day; 00:30 CET would be the day before.
+	at := time.Date(2026, 12, 3, 23, 30, 0, 0, time.FixedZone("CET", 3600))
+	cases := []struct {
+		name   string
+		reason *string
+		items  int64
+		want   string
+	}{
+		{"reason wins", strp("Bench repair"), 3, "Checkout · Dec 3, 2026 · Bench repair"},
+		{"item count without a reason", nil, 3, "Checkout · Dec 3, 2026 · 3 items"},
+		{"blank reason counts as none", strp("  "), 1, "Checkout · Dec 3, 2026 · 1 item"},
+		{"trims the reason", strp("  Lab use "), 2, "Checkout · Dec 3, 2026 · Lab use"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := CheckoutLabel(at, c.reason, c.items); got != c.want {
+				t.Errorf("CheckoutLabel() = %q, want %q", got, c.want)
+			}
+		})
+	}
+	early := time.Date(2026, 12, 4, 0, 30, 0, 0, time.FixedZone("CET", 3600))
+	if got, want := CheckoutLabel(early, nil, 2), "Checkout · Dec 3, 2026 · 2 items"; got != want {
+		t.Errorf("CheckoutLabel() = %q, want %q (UTC day)", got, want)
+	}
+}
+
+func TestCheckoutHref(t *testing.T) {
+	if got, want := Href(KindCheckout, "t1", "c1", ""), "/teams/t1/checkouts/c1"; got != want {
+		t.Errorf("Href(checkout) = %q, want %q", got, want)
+	}
+	if !Valid("checkout") {
+		t.Error(`Valid("checkout") = false; checkout must be a resolvable kind`)
 	}
 }
