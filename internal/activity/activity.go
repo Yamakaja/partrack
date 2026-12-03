@@ -97,6 +97,7 @@ type Recorder struct {
 	pub     PublishFunc
 	ch      chan dbgen.InsertActivityRowsParams
 	done    chan struct{}
+	flushRq chan chan struct{}
 	wg      sync.WaitGroup
 }
 
@@ -108,6 +109,7 @@ func New(db *pgxpool.Pool, pub PublishFunc) *Recorder {
 		pub:     pub,
 		ch:      make(chan dbgen.InsertActivityRowsParams, batchBuffer),
 		done:    make(chan struct{}),
+		flushRq: make(chan chan struct{}),
 	}
 }
 
@@ -158,6 +160,18 @@ func (r *Recorder) run(ctx context.Context) {
 			}
 		case <-ticker.C:
 			flush()
+		case ack := <-r.flushRq:
+			// Drain what Record has already queued, write it, then report back.
+			for drained := false; !drained; {
+				select {
+				case p := <-r.ch:
+					buf = append(buf, p)
+				default:
+					drained = true
+				}
+			}
+			flush()
+			close(ack)
 		case <-r.done:
 			// Drain whatever is queued, then flush and exit.
 			for {
@@ -173,6 +187,28 @@ func (r *Recorder) run(ctx context.Context) {
 			flush()
 			return
 		}
+	}
+}
+
+// Flush synchronously writes every event Record has queued so far and returns
+// once they are in the database (or ctx expires). Tests call it before wiping
+// tables so a timed batch flush can't race the TRUNCATE (deadlock) or write a
+// stale row into the next test.
+func (r *Recorder) Flush(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	ack := make(chan struct{})
+	select {
+	case r.flushRq <- ack:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

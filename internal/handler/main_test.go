@@ -66,6 +66,9 @@ func TestMain(m *testing.M) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = q.WaitIdle(ctx)
+		// Jobs and requests record activity asynchronously; write it out now so
+		// the recorder's timed batch flush can't collide with the TRUNCATE.
+		_ = h.Activity.Flush(ctx)
 	}
 
 	code := m.Run()

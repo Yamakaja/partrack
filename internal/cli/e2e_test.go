@@ -43,7 +43,7 @@ func newE2E(t *testing.T) *e2eEnv {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Auth: config.AuthConfig{SessionSecret: "test-secret-for-testing-only-32b!"}}
-	_, router := server.Build(cfg, pool, q, reg, store)
+	h, router := server.Build(cfg, pool, q, reg, store)
 	srv := httptest.NewServer(router)
 
 	prevTruncate := testutil.BeforeTruncate
@@ -51,6 +51,7 @@ func newE2E(t *testing.T) *e2eEnv {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = q.WaitIdle(ctx)
+		_ = h.Activity.Flush(ctx)
 	}
 	t.Cleanup(func() {
 		srv.Close()

@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -64,5 +65,43 @@ func TestActivityBatch_OneBadRowDoesNotDiscardTheBatch(t *testing.T) {
 			t.Fatal("the valid row was discarded along with the unusable one")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Flush writes everything Record has queued before it returns, without waiting
+// for the batch timer. The test harness relies on this to empty the buffer
+// before each TRUNCATE.
+func TestActivityRecorder_FlushIsSynchronous(t *testing.T) {
+	t.Cleanup(func() { testutil.Truncate(t, testDB) })
+
+	userID := testutil.CreateUser(t, testDB, "act-flush@example.com", "pw", "Flush")
+	teamID := testutil.CreateTeam(t, testDB, userID, "admin", "Flush Team")
+
+	var team, actor pgtype.UUID
+	if err := team.Scan(teamID); err != nil {
+		t.Fatalf("scan team id: %v", err)
+	}
+	if err := actor.Scan(userID); err != nil {
+		t.Fatalf("scan user id: %v", err)
+	}
+
+	testEnv.Handler.Activity.Record(activity.Event{
+		TeamID: team, ActorID: actor, Source: activity.SourceWeb,
+		Action: "project.created", Feed: activity.FeedTeam,
+		Subject: &activity.Ref{Type: "project", ID: "33333333-3333-3333-3333-333333333333", Label: "Flushed"},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := testEnv.Handler.Activity.Flush(ctx); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	var n int
+	if err := testDB.QueryRow(ctx,
+		`SELECT count(*) FROM activity_log WHERE team_id = $1 AND subject_label = 'Flushed'`, teamID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("rows after Flush = %d, want 1 (Flush returned before the write)", n)
 	}
 }
