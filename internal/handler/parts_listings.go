@@ -122,6 +122,9 @@ func (h *Handler) ListListings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid part ID", "BAD_REQUEST")
 		return
 	}
+	if _, ok := h.requirePartVisible(w, r, partID); !ok {
+		return
+	}
 
 	listings, err := h.Queries.ListListings(r.Context(), partID)
 	if err != nil {
@@ -169,13 +172,32 @@ func (h *Handler) ListListings(w http.ResponseWriter, r *http.Request) {
 // RefreshListing handles POST /api/v1/teams/{teamId}/parts/{partId}/listings/{listingId}/refresh
 // Triggers price/stock refresh for one listing. Returns 202 with job_id.
 func (h *Handler) RefreshListing(w http.ResponseWriter, r *http.Request) {
+	var partID pgtype.UUID
+	if err := partID.Scan(chi.URLParam(r, "partId")); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid part ID", "BAD_REQUEST")
+		return
+	}
 	var listingID pgtype.UUID
 	if err := listingID.Scan(chi.URLParam(r, "listingId")); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid listing ID", "BAD_REQUEST")
 		return
 	}
+	teamID := chi.URLParam(r, "teamId")
+	var teamUUID pgtype.UUID
+	if err := teamUUID.Scan(teamID); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid team ID", "BAD_REQUEST")
+		return
+	}
+	if _, ok := h.requirePartInTeamOrGlobal(w, r, partID, teamUUID); !ok {
+		return
+	}
 
-	listing, err := h.Queries.GetListing(r.Context(), listingID)
+	// The listing must belong to the part in the URL, which the guard above
+	// bound to this team (or the shared catalog).
+	listing, err := h.Queries.GetListingByPartAndID(r.Context(), dbgen.GetListingByPartAndIDParams{
+		ID:     listingID,
+		PartID: partID,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "listing not found", "NOT_FOUND")
@@ -185,10 +207,9 @@ func (h *Handler) RefreshListing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	teamID := chi.URLParam(r, "teamId")
 	jobID := h.Worker.Enqueue(worker.JobListingRefresh, teamID, worker.ListingRefreshPayload{
 		ListingID: listing.ID.String(),
-		PartID:    listing.PartID.String(),
+		PartID:    partID.String(),
 		UserID:    userIDFromContext(r),
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": jobID})
@@ -202,6 +223,15 @@ func (h *Handler) RefreshAllListings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid part ID", "BAD_REQUEST")
 		return
 	}
+	teamID := chi.URLParam(r, "teamId")
+	var teamUUID pgtype.UUID
+	if err := teamUUID.Scan(teamID); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid team ID", "BAD_REQUEST")
+		return
+	}
+	if _, ok := h.requirePartInTeamOrGlobal(w, r, partID, teamUUID); !ok {
+		return
+	}
 
 	listings, err := h.Queries.ListListings(r.Context(), partID)
 	if err != nil {
@@ -213,7 +243,6 @@ func (h *Handler) RefreshAllListings(w http.ResponseWriter, r *http.Request) {
 	for i, l := range listings {
 		listingIDs[i] = l.ID.String()
 	}
-	teamID := chi.URLParam(r, "teamId")
 	jobID := h.Worker.Enqueue(worker.JobListingRefresh, teamID, worker.ListingRefreshPayload{
 		ListingIDs: listingIDs,
 		UserID:     userIDFromContext(r),

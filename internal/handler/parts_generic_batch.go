@@ -61,17 +61,18 @@ func (h *Handler) BatchCreateGenericParts(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid team_id", "BAD_REQUEST")
 		return
 	}
-	user := middleware.UserFromContext(r.Context())
-	var userID pgtype.UUID
-	if err := userID.Scan(user.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+	// Creating parts is member+; a dry run writes nothing, so any member may
+	// preview the plan.
+	minRole := "member"
+	if req.DryRun {
+		minRole = "viewer"
+	}
+	if !h.requireTeamRole(w, r, teamID, minRole) {
 		return
 	}
-	if _, err := h.Queries.CheckTeamMembership(r.Context(), dbgen.CheckTeamMembershipParams{
-		TeamID: teamID,
-		UserID: userID,
-	}); err != nil {
-		writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
+	var userID pgtype.UUID
+	if err := userID.Scan(middleware.UserFromContext(r.Context()).ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
 

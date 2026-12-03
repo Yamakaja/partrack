@@ -331,12 +331,12 @@ func (h *Handler) DeleteScanSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if sess.UserID != userID {
-		membership, err := h.checkTeamMembership(r.Context(), teamID, userID)
+		role, err := h.effectiveTeamRole(r.Context(), teamID, userID, user.IsAdmin)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 			return
 		}
-		if membership == nil || !roleAtLeast(membership.Role, "admin") {
+		if !roleAtLeast(role, "admin") {
 			writeError(w, http.StatusForbidden, "can only delete your own scan session", "FORBIDDEN")
 			return
 		}
@@ -830,13 +830,7 @@ func (h *Handler) CreateScanStockAdjustment(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Role enforcement: member+ required for stock adjustments.
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 
@@ -1418,13 +1412,7 @@ func (h *Handler) ConfirmScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Role enforcement: member+ required to confirm stock receipt.
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 
@@ -1880,20 +1868,39 @@ func roleAtLeast(role, minRole string) bool {
 }
 
 // requireScanMember enforces that the scan session's user still has at least member
-// role in the session's team. It writes the response and returns false on failure
-// (403 when below member, 500 on lookup error), mirroring the inline guard the other
-// scan mutations use. Call it before performing any write.
+// role in the session's team. It is the single guard for every phone-side write:
+// the /scan/* routes never pass through RequireTeamRole, so this is where its
+// rules live for the phone. It writes the response and returns false on failure
+// (403 when below member, 500 on lookup error). Call it before performing any write.
 func (h *Handler) requireScanMember(w http.ResponseWriter, r *http.Request, sess *dbgen.ScanSession) bool {
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
+	return h.requireScanRole(w, r, sess, "member")
+}
+
+// requireScanRole enforces that the scan session's user currently holds at least
+// minRole in the session's team, with RequireTeamRole's semantics: an instance
+// admin counts as team admin even when not on the roster. Re-checked per request
+// so a demotion or removal takes effect on a paired phone immediately.
+func (h *Handler) requireScanRole(w http.ResponseWriter, r *http.Request, sess *dbgen.ScanSession, minRole string) bool {
+	role, err := h.effectiveTeamRole(r.Context(), sess.TeamID, sess.UserID, scanUserIsAdmin(r, sess))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return false
 	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if role == "" || !roleAtLeast(role, minRole) {
+		writeError(w, http.StatusForbidden, minRole+" role required", "FORBIDDEN")
 		return false
 	}
 	return true
+}
+
+// scanUserIsAdmin reports whether the scan session's user is an instance admin.
+// The /scan/* routes run Authenticate, which resolves the request's credential to
+// a user (with its live admin flag) — but it prefers a desktop session cookie over
+// the scan token, so the context user is trusted only when it is the session's own
+// user. Any other combination fails closed to the plain membership check.
+func scanUserIsAdmin(r *http.Request, sess *dbgen.ScanSession) bool {
+	u := middleware.UserFromContext(r.Context())
+	return u != nil && u.IsAdmin && u.ID == sess.UserID.String()
 }
 
 // SearchScanDistributor handles GET /api/v1/scan/distributor-search
@@ -2028,13 +2035,7 @@ func (h *Handler) ImportScanPart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Role enforcement: member+ required to import parts.
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 
@@ -2091,13 +2092,7 @@ func (h *Handler) ImportScanPartMulti(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 
@@ -2297,13 +2292,7 @@ func (h *Handler) PatchScanInventoryEntry(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	membership, err := h.checkTeamMembership(r.Context(), sess.TeamID, sess.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	if membership == nil || !roleAtLeast(membership.Role, "member") {
-		writeError(w, http.StatusForbidden, "member role required", "FORBIDDEN")
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 

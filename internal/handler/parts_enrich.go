@@ -104,12 +104,14 @@ func (h *Handler) EnrichPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.Queries.GetPart(r.Context(), partID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "part not found", "NOT_FOUND")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+	var teamID pgtype.UUID
+	if err := teamID.Scan(teamIDStr); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid team ID", "BAD_REQUEST")
+		return
+	}
+	// Enrichment rewrites catalog data: global parts are shared, but another
+	// team's part is off limits (same rule as adding a listing).
+	if _, ok := h.requirePartInTeamOrGlobal(w, r, partID, teamID); !ok {
 		return
 	}
 

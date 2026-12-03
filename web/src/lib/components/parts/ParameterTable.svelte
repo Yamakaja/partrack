@@ -9,12 +9,14 @@
 
   let {
     partId,
+    teamId,
     parameters,
     preferredSourceId,
     listings,
     onchange,
   }: {
     partId: string;
+    teamId: string;
     parameters: { user_specified: Parameter[]; distributor_sourced: Parameter[] };
     preferredSourceId?: string | null;
     listings?: Listing[];
@@ -53,7 +55,7 @@
   async function saveInlineEdit() {
     if (!editName.trim() || !editValue.trim()) return;
     try {
-      await createParameter(partId, { name: editName.trim(), value: editValue.trim(), unit: editUnit.trim() || undefined });
+      await createParameter(partId, teamId, { name: editName.trim(), value: editValue.trim(), unit: editUnit.trim() || undefined });
       editingParamId = null;
       onchange?.();
     } catch (e: any) {
@@ -80,7 +82,7 @@
   async function addParam() {
     if (!newName.trim() || !newValue.trim()) return;
     try {
-      await createParameter(partId, { name: newName.trim(), value: newValue.trim(), unit: newUnit.trim() || undefined });
+      await createParameter(partId, teamId, { name: newName.trim(), value: newValue.trim(), unit: newUnit.trim() || undefined });
       cancelAdd();
       onchange?.();
     } catch (e: any) {
@@ -100,7 +102,7 @@
 
   async function removeParam(paramId: string) {
     try {
-      await deleteParameter(partId, paramId);
+      await deleteParameter(partId, teamId, paramId);
       onchange?.();
     } catch (e: any) {
       pushToast('error', 'Failed to delete parameter', e.message);

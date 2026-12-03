@@ -85,12 +85,14 @@
     }
   }
 
-  async function handleRoleChange(member: TeamMember, role: string) {
+  async function handleRoleChange(member: TeamMember, select: HTMLSelectElement) {
     try {
-      await updateMemberRole(teamId, member.user_id, role);
+      await updateMemberRole(teamId, member.user_id, select.value);
       qc.invalidateQueries({ queryKey: ['members', teamId] });
       pushToast('success', 'Role updated');
     } catch (err: any) {
+      // Refused (e.g. LAST_ADMIN): put the dropdown back on the stored role.
+      select.value = member.role;
       pushToast('error', 'Failed to update role', err.message);
     }
   }
@@ -116,6 +118,14 @@
   }
 
   let currentUserId = $derived(authStore.user?.id ?? '');
+  // An instance admin keeps team-admin access through the flag whatever their
+  // stored role, so locking them out of their own row protects nothing. For
+  // everyone else the own row stays locked; the server additionally refuses
+  // to demote or remove a team's last admin.
+  let isSiteAdmin = $derived(authStore.user?.is_admin ?? false);
+  function ownRowLocked(member: TeamMember): boolean {
+    return member.user_id === currentUserId && !isSiteAdmin;
+  }
 </script>
 
 <div class="flex flex-col h-full">
@@ -157,14 +167,20 @@
                       title="Role is maintained by LDAP directory group sync. Changing it here pins the role, preserving your override."
                     >Directory</span>
                   {/if}
+                  {#if member.user_id === currentUserId && isSiteAdmin}
+                    <span
+                      class="ml-2 align-middle rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+                      title="You are an instance admin: you have admin access to every team regardless of the role shown here."
+                    >Site admin</span>
+                  {/if}
                 </TableCell>
                 <TableCell class="text-muted-foreground text-sm">{member.email}</TableCell>
                 <TableCell>
                   <Select
                     value={member.role}
                     class="w-32"
-                    disabled={member.user_id === currentUserId}
-                    onchange={(e: Event) => handleRoleChange(member, (e.target as HTMLSelectElement).value)}
+                    disabled={ownRowLocked(member)}
+                    onchange={(e: Event) => handleRoleChange(member, e.target as HTMLSelectElement)}
                   >
                     {#each roles as role}
                       <option value={role}>{role.charAt(0).toUpperCase() + role.slice(1)}</option>
@@ -172,7 +188,7 @@
                   </Select>
                 </TableCell>
                 <TableCell>
-                  {#if member.user_id !== currentUserId}
+                  {#if !ownRowLocked(member)}
                     <Button
                       variant="ghost"
                       size="sm"

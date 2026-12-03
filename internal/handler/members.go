@@ -142,7 +142,18 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	membership, err := h.Queries.UpdateTeamMemberRole(r.Context(), dbgen.UpdateTeamMemberRoleParams{
+	tx, err := h.DB.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	defer tx.Rollback(r.Context()) //nolint:errcheck
+	qtx := h.Queries.WithTx(tx)
+
+	if req.Role != "admin" && !h.guardLastAdmin(w, r, qtx, teamID, userID) {
+		return
+	}
+	membership, err := qtx.UpdateTeamMemberRole(r.Context(), dbgen.UpdateTeamMemberRoleParams{
 		TeamID: teamID,
 		UserID: userID,
 		Role:   dbgen.TeamRole(req.Role),
@@ -152,6 +163,10 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "member not found", "NOT_FOUND")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -177,15 +192,67 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Queries.RemoveTeamMember(r.Context(), dbgen.RemoveTeamMemberParams{
+	tx, err := h.DB.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	defer tx.Rollback(r.Context()) //nolint:errcheck
+	qtx := h.Queries.WithTx(tx)
+
+	if !h.guardLastAdmin(w, r, qtx, teamID, userID) {
+		return
+	}
+	if err := qtx.RemoveTeamMember(r.Context(), dbgen.RemoveTeamMemberParams{
 		TeamID: teamID,
 		UserID: userID,
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
 	h.Cache.EvictMembership(teamID.String(), userID.String())
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// guardLastAdmin is called inside the roster-change transaction before userID
+// stops being an admin of teamID (demotion or removal). It locks the team's
+// roster and refuses — 409 LAST_ADMIN — when userID is currently an admin and
+// no other admin remains, since a team without an admin can no longer manage
+// its roster or settings except through an instance admin. A non-member or
+// non-admin target passes (the caller's own write then 404s or no-ops as
+// before). Instance admins are held to the same rule: their implicit access
+// does not count as a roster admin. Writes the response and returns false on
+// refusal or error.
+func (h *Handler) guardLastAdmin(w http.ResponseWriter, r *http.Request, qtx *dbgen.Queries, teamID, userID pgtype.UUID) bool {
+	if err := qtx.LockTeamRoster(r.Context(), teamID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	md, err := qtx.GetMembershipDetail(r.Context(), dbgen.GetMembershipDetailParams{TeamID: teamID, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	if md.Role != dbgen.TeamRoleAdmin {
+		return true
+	}
+	others, err := qtx.CountOtherTeamAdmins(r.Context(), dbgen.CountOtherTeamAdminsParams{TeamID: teamID, UserID: userID})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	if others == 0 {
+		writeError(w, http.StatusConflict, "a team must keep at least one admin; promote another member to admin first", "LAST_ADMIN")
+		return false
+	}
+	return true
 }
 
 // DeactivateUser handles POST /api/v1/teams/{teamId}/members/{userId}/deactivate

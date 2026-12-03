@@ -67,6 +67,10 @@ func (h *Handler) StartBulkSession(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
 		return
 	}
+	// Bulk sessions stage stock changes and catalog imports: member+.
+	if !h.requireScanMember(w, r, sess) {
+		return
+	}
 
 	bs, err := h.Queries.InsertBulkScanSession(r.Context(), dbgen.InsertBulkScanSessionParams{
 		UserID: sess.UserID,
@@ -94,6 +98,9 @@ func (h *Handler) AddBulkScanItem(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess == nil {
 		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 
@@ -325,6 +332,9 @@ func (h *Handler) PatchBulkScanItem(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
 		return
 	}
+	if !h.requireScanMember(w, r, sess) {
+		return
+	}
 
 	var sessionID pgtype.UUID
 	if err := sessionID.Scan(chi.URLParam(r, "sessionId")); err != nil {
@@ -368,6 +378,9 @@ func (h *Handler) CloseBulkScanSessionHandler(w http.ResponseWriter, r *http.Req
 	}
 	if sess == nil {
 		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if !h.requireScanMember(w, r, sess) {
 		return
 	}
 

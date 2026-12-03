@@ -19,6 +19,9 @@ func (h *Handler) ListParameters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid part ID", "BAD_REQUEST")
 		return
 	}
+	if _, ok := h.requirePartVisible(w, r, partID); !ok {
+		return
+	}
 
 	params, err := h.Queries.ListParameters(r.Context(), partID)
 	if err != nil {

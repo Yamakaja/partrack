@@ -392,21 +392,8 @@ func (h *Handler) CreatePart(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid team_id", "BAD_REQUEST")
 			return
 		}
-		user := middleware.UserFromContext(r.Context())
-		var userID pgtype.UUID
-		if err := userID.Scan(user.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-			return
-		}
-		if _, err := h.Queries.CheckTeamMembership(r.Context(), dbgen.CheckTeamMembershipParams{
-			TeamID: teamID,
-			UserID: userID,
-		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		// Adding to the team catalog is member+, like every other part import.
+		if !h.requireTeamRole(w, r, teamID, "member") {
 			return
 		}
 	default:
@@ -579,14 +566,8 @@ func (h *Handler) GetPart(w http.ResponseWriter, r *http.Request) {
 			storageLocation = sl
 		}
 	} else {
-		var err error
-		partBase, err = h.Queries.GetPart(r.Context(), partID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusNotFound, "part not found", "NOT_FOUND")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		var ok bool
+		if partBase, ok = h.requirePartVisible(w, r, partID); !ok {
 			return
 		}
 	}

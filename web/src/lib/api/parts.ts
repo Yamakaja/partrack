@@ -166,12 +166,14 @@ export function listParameters(partId: string) {
   );
 }
 
-export function createParameter(partId: string, body: { name: string; value: string; unit?: string }) {
-  return request<Parameter>('POST', `/api/v1/parts/${partId}/parameters`, body);
+// User-parameter edits carry the acting team: required for a global part (the
+// edit is authorized and attributed through that team), ignored for a team part.
+export function createParameter(partId: string, teamId: string, body: { name: string; value: string; unit?: string }) {
+  return request<Parameter>('POST', `/api/v1/parts/${partId}/parameters?team_id=${teamId}`, body);
 }
 
-export function deleteParameter(partId: string, parameterId: string) {
-  return request<void>('DELETE', `/api/v1/parts/${partId}/parameters/${parameterId}`);
+export function deleteParameter(partId: string, teamId: string, parameterId: string) {
+  return request<void>('DELETE', `/api/v1/parts/${partId}/parameters/${parameterId}?team_id=${teamId}`);
 }
 
 export function listListings(partId: string) {

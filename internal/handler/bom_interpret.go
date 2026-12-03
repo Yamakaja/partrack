@@ -9,9 +9,7 @@ import (
 	"time"
 
 	"github.com/Yamakaja/partrack/internal/apitypes"
-	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/genspec"
-	"github.com/Yamakaja/partrack/internal/middleware"
 	"github.com/Yamakaja/partrack/internal/worker"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -81,21 +79,7 @@ func (h *Handler) InterpretPreview(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid team_id", "BAD_REQUEST")
 			return
 		}
-		user := middleware.UserFromContext(r.Context())
-		if user == nil {
-			writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
-			return
-		}
-		var userID pgtype.UUID
-		if err := userID.Scan(user.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-			return
-		}
-		if _, err := h.Queries.CheckTeamMembership(r.Context(), dbgen.CheckTeamMembershipParams{
-			TeamID: teamID,
-			UserID: userID,
-		}); err != nil {
-			writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
+		if !h.requireTeamMembership(w, r, teamID) {
 			return
 		}
 		// Interpretation memory is project-scoped: load it only when the client

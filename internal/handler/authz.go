@@ -73,42 +73,64 @@ func (h *Handler) requireLineItemInTeam(w http.ResponseWriter, r *http.Request, 
 	return h.guardOwner(w, r, itemID, teamID, h.Queries.BOMLineItemTeam, "item not found")
 }
 
-// requireTeamMembership verifies the authenticated user is a member of teamID.
-// Used by global (non-/teams) routes that accept a ?team_id= parameter and would
-// otherwise expose team-scoped data without a RequireTeamRole middleware. Site
-// admins pass implicitly. Writes 401/403/500 and returns false on failure.
-func (h *Handler) requireTeamMembership(w http.ResponseWriter, r *http.Request, teamID pgtype.UUID) bool {
+// effectiveTeamRole returns userID's role in teamID with RequireTeamRole's
+// semantics: an instance admin counts as team admin whether or not they are on
+// the roster; anyone else gets their stored role, or "" when not a member.
+// Every handler-level role check (routes outside /teams/{teamId}, and the phone
+// scan channel, which RequireTeamRole never sees) goes through this so the
+// instance-admin rule cannot be forgotten in one place.
+func (h *Handler) effectiveTeamRole(ctx context.Context, teamID, userID pgtype.UUID, isAdmin bool) (string, error) {
+	if isAdmin {
+		return "admin", nil
+	}
+	m, err := h.checkTeamMembership(ctx, teamID, userID)
+	if err != nil || m == nil {
+		return "", err
+	}
+	return m.Role, nil
+}
+
+// requireTeamRole is RequireTeamRole for handlers that learn the team from a
+// query parameter, the body, or a loaded resource rather than the URL: the
+// authenticated user must hold at least minRole in teamID (instance admins
+// pass). Writes 401/403/500 and returns false on failure.
+func (h *Handler) requireTeamRole(w http.ResponseWriter, r *http.Request, teamID pgtype.UUID, minRole string) bool {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
 		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
 		return false
-	}
-	if user.IsAdmin {
-		return true
 	}
 	var userID pgtype.UUID
 	if err := userID.Scan(user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return false
 	}
-	m, err := h.checkTeamMembership(r.Context(), teamID, userID)
+	role, err := h.effectiveTeamRole(r.Context(), teamID, userID, user.IsAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return false
 	}
-	if m == nil {
+	if role == "" {
 		writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
+		return false
+	}
+	if !roleAtLeast(role, minRole) {
+		writeError(w, http.StatusForbidden, minRole+" role required", "FORBIDDEN")
 		return false
 	}
 	return true
 }
 
-// requirePartManualEdit authorizes a MANUAL edit (user-specified parameter) to a
-// part. User parameters are subjective overrides ("user-specified values always
-// win"), so editing them on a shared global part requires instance admin; on a
-// team-scoped part it requires membership in the owning team. Returns the part
-// and true, else writes 403/404/500 and returns false.
-func (h *Handler) requirePartManualEdit(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, bool) {
+// requireTeamMembership verifies the authenticated user is a member of teamID
+// (any role). Used by global (non-/teams) routes that accept a ?team_id=
+// parameter and would otherwise expose team-scoped data without a
+// RequireTeamRole middleware. Site admins pass implicitly.
+func (h *Handler) requireTeamMembership(w http.ResponseWriter, r *http.Request, teamID pgtype.UUID) bool {
+	return h.requireTeamRole(w, r, teamID, "viewer")
+}
+
+// loadPart fetches a part by id, writing 404/500 and returning false on failure.
+func (h *Handler) loadPart(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, bool) {
 	part, err := h.Queries.GetPart(r.Context(), partID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -118,16 +140,31 @@ func (h *Handler) requirePartManualEdit(w http.ResponseWriter, r *http.Request, 
 		}
 		return dbgen.Part{}, false
 	}
+	return part, true
+}
+
+// requirePartVisible authorizes a READ of a part addressed by bare id (the
+// /parts/{partId}* routes, which sit outside any team guard). A global part is
+// visible to every authenticated user; a team-scoped part only to members of its
+// owning team (any role) and instance admins. An invisible part answers 404,
+// exactly like a missing one, so the route is no existence oracle for other
+// teams' parts.
+//
+// Soft-deleted parts stay readable: deletion only hides a part from catalog
+// listing, search and matching. Inventory entries, the stock ledger, BOM lines,
+// orders and activity entries keep pointing at it, and the UI renders all of
+// those through this read.
+func (h *Handler) requirePartVisible(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, bool) {
+	part, ok := h.loadPart(w, r, partID)
+	if !ok {
+		return dbgen.Part{}, false
+	}
+	if part.Scope == dbgen.PartScopeGlobal {
+		return part, true
+	}
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
 		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
-		return dbgen.Part{}, false
-	}
-	if user.IsAdmin {
-		return part, true
-	}
-	if string(part.Scope) == "global" {
-		writeError(w, http.StatusForbidden, "global parts can only be edited by an administrator", "FORBIDDEN")
 		return dbgen.Part{}, false
 	}
 	var userID pgtype.UUID
@@ -135,16 +172,77 @@ func (h *Handler) requirePartManualEdit(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return dbgen.Part{}, false
 	}
-	m, err := h.checkTeamMembership(r.Context(), part.TeamID, userID)
+	role, err := h.effectiveTeamRole(r.Context(), part.TeamID, userID, user.IsAdmin)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return dbgen.Part{}, false
 	}
-	if m == nil {
-		writeError(w, http.StatusForbidden, "not a member of this part's team", "FORBIDDEN")
+	if role == "" {
+		writeError(w, http.StatusNotFound, "part not found", "NOT_FOUND")
 		return dbgen.Part{}, false
 	}
 	return part, true
+}
+
+// requirePartManualEdit authorizes a MANUAL edit (user-specified parameter, or a
+// field edit) to a part addressed by bare id. It is requirePartEdit without the
+// team context; see there for the rules.
+func (h *Handler) requirePartManualEdit(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, bool) {
+	part, _, ok := h.requirePartEdit(w, r, partID)
+	return part, ok
+}
+
+// requirePartEdit authorizes a MANUAL edit to a part and resolves the team the
+// edit acts on behalf of, which is where the edit is attributed (activity log).
+// The userbase is assumed cooperative: anyone who can work with a part may
+// correct it, and every edit is traceable to a person and a team.
+//
+//   - Team-scoped part: member+ of the owning team (viewers are read-only);
+//     instance admins pass. The acting team is always the owning team — a
+//     ?team_id= on the request is ignored.
+//   - Global part: member+ of the team named by the ?team_id= query parameter,
+//     which is required (400 when missing or malformed, 403 when the caller is
+//     below member there). Instance admins pass without a team_id; the returned
+//     team id is then invalid (Valid=false) and the edit has no team context.
+//
+// On success returns the part, the acting team id and true; otherwise writes
+// 400/401/403/404/500 and returns false.
+func (h *Handler) requirePartEdit(w http.ResponseWriter, r *http.Request, partID pgtype.UUID) (dbgen.Part, pgtype.UUID, bool) {
+	part, ok := h.loadPart(w, r, partID)
+	if !ok {
+		return dbgen.Part{}, pgtype.UUID{}, false
+	}
+	user := middleware.UserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
+		return dbgen.Part{}, pgtype.UUID{}, false
+	}
+
+	if part.Scope != dbgen.PartScopeGlobal {
+		if !h.requireTeamRole(w, r, part.TeamID, "member") {
+			return dbgen.Part{}, pgtype.UUID{}, false
+		}
+		return part, part.TeamID, true
+	}
+
+	var teamID pgtype.UUID
+	if raw := r.URL.Query().Get("team_id"); raw != "" {
+		if err := teamID.Scan(raw); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid team_id", "BAD_REQUEST")
+			return dbgen.Part{}, pgtype.UUID{}, false
+		}
+	}
+	if !teamID.Valid {
+		if user.IsAdmin {
+			return part, pgtype.UUID{}, true
+		}
+		writeError(w, http.StatusBadRequest, "team_id is required to edit a global part", "BAD_REQUEST")
+		return dbgen.Part{}, pgtype.UUID{}, false
+	}
+	if !h.requireTeamRole(w, r, teamID, "member") {
+		return dbgen.Part{}, pgtype.UUID{}, false
+	}
+	return part, teamID, true
 }
 
 // requirePartInTeamOrGlobal authorizes a catalog edit (distributor listing)

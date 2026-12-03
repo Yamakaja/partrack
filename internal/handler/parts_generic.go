@@ -63,17 +63,12 @@ func (h *Handler) CreateGenericPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.UserFromContext(r.Context())
-	var userID pgtype.UUID
-	if err := userID.Scan(user.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+	if !h.requireTeamRole(w, r, teamID, "member") {
 		return
 	}
-	if _, err := h.Queries.CheckTeamMembership(r.Context(), dbgen.CheckTeamMembershipParams{
-		TeamID: teamID,
-		UserID: userID,
-	}); err != nil {
-		writeError(w, http.StatusForbidden, "not a member of this team", "FORBIDDEN")
+	var userID pgtype.UUID
+	if err := userID.Scan(middleware.UserFromContext(r.Context()).ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
 

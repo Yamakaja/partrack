@@ -52,8 +52,9 @@ The table below maps concrete actions to the minimum role required. Actions not 
 | **Manage distributor listings on a part** | Member |
 | **Use scan sessions (mobile scanning)** | Member |
 | **Use bulk-scan and kitting** | Member |
+| **Use the phone's Filter mode (read-only check of a pile against a list, build or order)** | Viewer |
+| **Edit user parameters on a part (your team's, or a shared global part on behalf of your team)** | Member |
 | **Add parts to the catalog (global / shared scope)** | Instance admin only |
-| **Edit parameters on a global part** | Instance admin only |
 | **Delete a part** | Instance admin only |
 | **Add to, edit, refresh, or clear the shopping cart** | Purchaser |
 | **Convert the cart to orders** | Purchaser |
@@ -82,8 +83,10 @@ The table below maps concrete actions to the minimum role required. Actions not 
 Only a **team admin** (or an instance admin) can manage the team roster. Navigate to **Settings → Members** within the team to:
 
 - **Add a member** — search for any existing partrack user by name or email and assign them a role. Users must already have a partrack account; account creation is an instance-admin task.
-- **Change a role** — use the role dropdown next to any member. You cannot change your own role.
-- **Remove a member** — click the remove button. The user loses access to the team immediately on their next request (the auth cache may keep the old role for a short period).
+- **Change a role** — use the role dropdown next to any member. You cannot change your own role (instance admins can: their flag keeps them admin anyway).
+- **Remove a member** — click the remove button. The user loses access to the team immediately on their next request (the auth cache may keep the old role for a short period). A paired phone stops working for them too.
+
+A team always keeps at least one admin: demoting or removing the **last admin** is refused. Promote someone else to admin first. (Directory group sync is not held to this rule — see below.)
 
 When assigning roles, follow the principle of least privilege:
 
@@ -105,9 +108,10 @@ The instance-admin flag is distinct from any team role. It:
 
 - Bypasses all team-role checks, granting effective team-admin access to every team.
 - Unlocks the **Administration** pages (user management, parameter definitions, metrics, LDAP diagnostics, and more).
-- Is required to create new teams, create global (shared) parts, edit parameters on global parts, and delete parts.
+- Is required to create new teams, create global (shared) parts, and delete parts.
+- Applies on a paired phone too: an instance admin can scan, adjust stock and import parts in any team.
 
-The instance admin flag is set on a user account by another instance admin via **Administration → Users**. It is not a team role and does not appear on team member lists.
+The instance admin flag is set on a user account by another instance admin via **Administration → Users**. It is not a team role. An instance admin appears on a team's member list only if they were added to it; there their own row is marked **Site admin**, and the role shown is their stored team role, which only matters if the flag is ever removed. Their implicit access does not count toward the team's "at least one admin" rule.
 
 For a full description of what instance admins can do, see [Administration](administration.md).
 
@@ -134,6 +138,8 @@ When LDAP is configured, team roles can be assigned automatically from directory
 Because the sync runs at login time, directory changes take effect on the user's **next sign-in**, not immediately.
 
 **Manual overrides are preserved.** Once a team admin changes or adds a membership in the UI, that row is pinned as manual and directory syncs will not override it. This is the recommended workflow for catch-all provisioning: auto-assign everyone to a baseline role via the directory, then individually promote the few who need more access.
+
+**Directory sync is authoritative for unpinned rows.** It can demote or remove a directory-managed admin even when that leaves the team with no admin; the last-admin check applies only to changes made in the UI or API. Map at least one directory group to the admin role, or pin a manual admin, for every directory-managed team.
 
 The exception is the instance-admin flag: when `admin_group` is configured it is fully directory-authoritative and is granted or revoked on every login — it cannot be manually pinned. Either manage admins through the directory group, or leave `admin_group` unset to control the flag entirely by hand.
 

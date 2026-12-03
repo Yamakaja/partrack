@@ -521,6 +521,7 @@
           <h3 class="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Parameters</h3>
           <ParameterTable
             {partId}
+            {teamId}
             parameters={part.parameters ?? { user_specified: [], distributor_sourced: [] }}
             preferredSourceId={part.preferred_parameter_source_id}
             listings={part.listings ?? []}

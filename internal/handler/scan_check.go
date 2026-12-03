@@ -21,6 +21,13 @@ import (
 // per-bag verdict. Strictly read-only — no session table, no inventory writes;
 // the phone owns the tally and fetches the target set once for coverage.
 //
+// Because it changes nothing, Filter mode is open to viewers (unlike every
+// other phone mode, which is member+). Each endpoint still re-checks that the
+// session's user is currently on the team (requireScanRole "viewer"), so a
+// removed member's paired phone stops working. The only durable write is the
+// scan.filter_finished entry CheckFinish puts in the user's own personal feed:
+// a trace of their own run, not team state.
+//
 // The target is a source descriptor, resolved fresh per request:
 //   {type:"collection", collection_id}  — a saved list (owner-only)
 //   {type:"build", build_id}            — computeBuildDemand + approved substitutes
@@ -324,6 +331,9 @@ func (h *Handler) CheckTarget(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
 		return
 	}
+	if !h.requireScanRole(w, r, sess, "viewer") {
+		return
+	}
 	var body struct {
 		Source checkSourceReq `json:"source"`
 	}
@@ -355,6 +365,9 @@ func (h *Handler) CheckScan(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess == nil {
 		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if !h.requireScanRole(w, r, sess, "viewer") {
 		return
 	}
 	var body struct {
@@ -459,6 +472,9 @@ func (h *Handler) CheckFinish(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
 		return
 	}
+	if !h.requireScanRole(w, r, sess, "viewer") {
+		return
+	}
 	var body struct {
 		Ref   string `json:"ref"`
 		Seen  int    `json:"seen"`
@@ -495,6 +511,9 @@ func (h *Handler) ListScanBuilds(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess == nil {
 		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if !h.requireScanRole(w, r, sess, "viewer") {
 		return
 	}
 	rows, err := h.Queries.ListBuildsForScanPicker(r.Context(), sess.TeamID)

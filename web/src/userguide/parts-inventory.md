@@ -165,6 +165,8 @@ On save, the value is canonicalized and numerically parsed into base-SI units so
 
 To delete a user-specified parameter, click the trash icon next to it. Distributor-sourced parameters can only be removed by deleting the listing that provided them.
 
+Any member can add, override or delete user-specified parameters, on your team's own parts and on shared global parts alike. An edit to a global part changes it for every team, so it is made on behalf of the team you are working in and recorded against it. Viewers cannot edit parameters.
+
 Required role: **member** or above.
 
 ### Value types

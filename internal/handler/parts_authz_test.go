@@ -8,9 +8,10 @@ import (
 	"github.com/Yamakaja/partrack/internal/testutil"
 )
 
-// TestParamEdit_GlobalRequiresAdmin verifies that manual user-parameter edits on a
-// global part are rejected for non-admins and allowed for admins.
-func TestParamEdit_GlobalRequiresAdmin(t *testing.T) {
+// TestParamEdit_GlobalTeamContext verifies that manual user-parameter edits on a
+// global part need a team context for non-admins (see
+// TestParamEdit_GlobalPartNeedsMemberTeamContext) and none for instance admins.
+func TestParamEdit_GlobalTeamContext(t *testing.T) {
 	t.Cleanup(func() { testutil.Truncate(t, testDB) })
 
 	member := testutil.CreateUser(t, testDB, "param-member@example.com", "pw", "Member")
@@ -21,8 +22,8 @@ func TestParamEdit_GlobalRequiresAdmin(t *testing.T) {
 	_, status := testutil.Do(t, testEnv.Server, http.MethodPost,
 		fmt.Sprintf("/api/v1/parts/%s/parameters", globalPart),
 		map[string]any{"name": "resistance", "value": "10k"}, memberToken)
-	if status != http.StatusForbidden {
-		t.Errorf("non-admin create param on global part: expected 403, got %d", status)
+	if status != http.StatusBadRequest {
+		t.Errorf("non-admin create param on global part without team_id: expected 400, got %d", status)
 	}
 
 	admin := testutil.CreateAdminUser(t, testDB, "param-admin@example.com", "pw", "Admin")

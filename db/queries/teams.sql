@@ -103,6 +103,20 @@ DELETE FROM team_memberships
 WHERE team_id = $1
   AND user_id = $2;
 
+-- name: LockTeamRoster :exec
+-- Serializes roster changes for one team (row lock on the team, held until the
+-- transaction ends) so two concurrent demotions cannot each see the other admin
+-- and together leave the team with none.
+SELECT id FROM teams WHERE id = $1 FOR UPDATE;
+
+-- name: CountOtherTeamAdmins :one
+-- Admins of the team other than the given user: zero means that user is the
+-- last one.
+SELECT COUNT(*) FROM team_memberships
+WHERE team_id = $1
+  AND role = 'admin'
+  AND user_id <> $2;
+
 -- name: GetUserByID :one
 SELECT id, display_name, email, is_active, created_at
 FROM users

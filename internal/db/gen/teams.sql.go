@@ -28,6 +28,27 @@ func (q *Queries) CheckTeamMembership(ctx context.Context, arg CheckTeamMembersh
 	return id, err
 }
 
+const countOtherTeamAdmins = `-- name: CountOtherTeamAdmins :one
+SELECT COUNT(*) FROM team_memberships
+WHERE team_id = $1
+  AND role = 'admin'
+  AND user_id <> $2
+`
+
+type CountOtherTeamAdminsParams struct {
+	TeamID pgtype.UUID `json:"team_id"`
+	UserID pgtype.UUID `json:"user_id"`
+}
+
+// Admins of the team other than the given user: zero means that user is the
+// last one.
+func (q *Queries) CountOtherTeamAdmins(ctx context.Context, arg CountOtherTeamAdminsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherTeamAdmins, arg.TeamID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createTeam = `-- name: CreateTeam :one
 INSERT INTO teams (name, description)
 VALUES ($1, $2)
@@ -320,6 +341,18 @@ func (q *Queries) ListUserTeams(ctx context.Context, userID pgtype.UUID) ([]List
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTeamRoster = `-- name: LockTeamRoster :exec
+SELECT id FROM teams WHERE id = $1 FOR UPDATE
+`
+
+// Serializes roster changes for one team (row lock on the team, held until the
+// transaction ends) so two concurrent demotions cannot each see the other admin
+// and together leave the team with none.
+func (q *Queries) LockTeamRoster(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockTeamRoster, id)
+	return err
 }
 
 const removeDirectoryMembership = `-- name: RemoveDirectoryMembership :exec
