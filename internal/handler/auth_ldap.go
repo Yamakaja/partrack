@@ -266,11 +266,23 @@ func (h *Handler) syncLDAPGroups(ctx context.Context, cfg config.LDAPProvider, u
 				return fmt.Errorf("sync membership for team %q: %w", teamName, err)
 			}
 		} else {
-			if err := h.Queries.RemoveDirectoryMembership(ctx, dbgen.RemoveDirectoryMembershipParams{
+			removed, err := h.Queries.RemoveDirectoryMembership(ctx, dbgen.RemoveDirectoryMembershipParams{
 				TeamID: team.ID,
 				UserID: userID,
-			}); err != nil {
+			})
+			if err != nil {
 				return fmt.Errorf("remove membership for team %q: %w", teamName, err)
+			}
+			if removed > 0 {
+				// Leaving the team ends the user's phone sessions in it.
+				ids, err := h.Queries.DeleteScanSessionsForTeamMember(ctx, dbgen.DeleteScanSessionsForTeamMemberParams{
+					UserID: userID, TeamID: team.ID,
+				})
+				if err != nil {
+					return fmt.Errorf("revoke scan sessions for team %q: %w", teamName, err)
+				}
+				h.disconnectScanSessions(ids)
+				h.Cache.EvictMembership(team.ID.String(), userID.String())
 			}
 		}
 	}

@@ -349,8 +349,19 @@ func (h *Handler) DeleteScanSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	h.Cache.EvictScanTokenBySessionID(sessionID.String())
+	h.disconnectScanSessions([]pgtype.UUID{sessionID})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// disconnectScanSessions finishes revoking scan sessions whose rows are already
+// deleted: it drops each cached scan token (so the phone's next request is
+// refused) and ends any live phone stream with a session_revoked message.
+func (h *Handler) disconnectScanSessions(ids []pgtype.UUID) {
+	for _, id := range ids {
+		s := id.String()
+		h.Cache.EvictScanTokenBySessionID(s)
+		h.ScanHub.Revoke(s)
+	}
 }
 
 // GetActiveScanSession handles GET /api/v1/teams/{teamId}/scan-sessions/active.

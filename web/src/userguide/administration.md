@@ -32,7 +32,9 @@ Deactivating an account (see below) does **not** expire outstanding reset links.
 
 ### Deactivating and reactivating
 
-**Deactivate** sets `is_active = false` and **immediately revokes all sessions and API tokens** for that user. They cannot sign in again (all credential checks reject inactive users) but their history, team memberships, audit log entries, and data remain intact. Use this when someone leaves rather than deleting anything.
+**Deactivate** sets `is_active = false` and **immediately revokes all sessions, API tokens and phone scanner sessions** for that user (a connected phone shows *Session expired*). They cannot sign in again (all credential checks reject inactive users) but their history, team memberships, audit log entries, and data remain intact. Use this when someone leaves rather than deleting anything.
+
+You cannot deactivate the **last active admin** of a team: the error lists the teams concerned. Promote another member to admin in each of them first, then deactivate.
 
 **Reactivate** restores the flag. Existing sessions and tokens were already purged; the user needs to sign in again. You may also want to send a fresh reset link if they no longer know their password.
 

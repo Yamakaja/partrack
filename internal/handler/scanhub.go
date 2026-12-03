@@ -39,11 +39,13 @@ func (h *ScanHub) Register(sessionID, ip, userAgent string) (<-chan []byte, func
 }
 
 // Send pushes a message to a connected phone. Returns false if the session is
-// not currently connected (non-blocking drop on a full buffer).
+// not currently connected (non-blocking drop on a full buffer). The read lock
+// is held across the (non-blocking) send so a concurrent Revoke or cleanup
+// cannot close the channel underneath it.
 func (h *ScanHub) Send(sessionID string, msg []byte) bool {
 	h.mu.RLock()
+	defer h.mu.RUnlock()
 	c, ok := h.conns[sessionID]
-	h.mu.RUnlock()
 	if !ok {
 		return false
 	}
@@ -53,6 +55,30 @@ func (h *ScanHub) Send(sessionID string, msg []byte) bool {
 	default:
 		return false
 	}
+}
+
+// scanSessionRevokedMsg tells the phone its session is gone for good (the
+// user left the team or was deactivated, or the desktop ended the session), so
+// it shows the expired screen instead of reconnecting.
+var scanSessionRevokedMsg = []byte(`{"type":"session_revoked"}`)
+
+// Revoke ends a phone's live stream for a session whose row has been deleted:
+// it queues a session_revoked message (best effort) and closes the channel, so
+// the stream handler drains the message and returns. A no-op when no phone is
+// connected.
+func (h *ScanHub) Revoke(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.conns[sessionID]
+	if !ok {
+		return
+	}
+	select {
+	case c.ch <- scanSessionRevokedMsg:
+	default:
+	}
+	delete(h.conns, sessionID)
+	close(c.ch)
 }
 
 // IsConnected returns true if the phone for the given session has an open SSE

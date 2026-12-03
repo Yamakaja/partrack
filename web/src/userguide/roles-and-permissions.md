@@ -84,9 +84,9 @@ Only a **team admin** (or an instance admin) can manage the team roster. Navigat
 
 - **Add a member** — search for any existing partrack user by name or email and assign them a role. Users must already have a partrack account; account creation is an instance-admin task.
 - **Change a role** — use the role dropdown next to any member. You cannot change your own role (instance admins can: their flag keeps them admin anyway).
-- **Remove a member** — click the remove button. The user loses access to the team immediately on their next request (the auth cache may keep the old role for a short period). A paired phone stops working for them too.
+- **Remove a member** — click the remove button. The user loses access to the team immediately on their next request (the auth cache may keep the old role for a short period). Their paired phone scanner for this team is disconnected at once and shows *Session expired*.
 
-A team always keeps at least one admin: demoting or removing the **last admin** is refused. Promote someone else to admin first. (Directory group sync is not held to this rule — see below.)
+A team always keeps at least one **active** admin: demoting or removing the last one is refused, and so is deactivating their account (the error names the teams affected). An admin whose account is deactivated does not count — they cannot sign in to manage the team. Promote someone else to admin first. (Directory group sync is not held to this rule — see below.)
 
 When assigning roles, follow the principle of least privilege:
 

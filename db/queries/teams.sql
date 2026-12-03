@@ -67,7 +67,7 @@ FROM team_memberships
 WHERE team_id = $1
   AND user_id = $2;
 
--- name: RemoveDirectoryMembership :exec
+-- name: RemoveDirectoryMembership :execrows
 -- Removes a membership only if it is still directory-managed; manual overrides
 -- (and manually added memberships) survive a user leaving a directory group.
 DELETE FROM team_memberships
@@ -110,12 +110,45 @@ WHERE team_id = $1
 SELECT id FROM teams WHERE id = $1 FOR UPDATE;
 
 -- name: CountOtherTeamAdmins :one
--- Admins of the team other than the given user: zero means that user is the
--- last one.
-SELECT COUNT(*) FROM team_memberships
-WHERE team_id = $1
-  AND role = 'admin'
-  AND user_id <> $2;
+-- Active admins of the team other than the given user: zero means that user is
+-- the last one. A deactivated user's admin membership does not count — they
+-- cannot log in to manage the team.
+SELECT COUNT(*) FROM team_memberships tm
+JOIN users u ON u.id = tm.user_id
+WHERE tm.team_id = $1
+  AND tm.role = 'admin'
+  AND tm.user_id <> $2
+  AND u.is_active;
+
+-- name: LockAdminTeamRosters :exec
+-- LockTeamRoster for every team the user is an admin of, in id order (a fixed
+-- order, so two concurrent deactivations cannot deadlock). Held until the
+-- transaction ends: deactivating one of a team's two admins serializes with
+-- deactivating or demoting the other.
+SELECT t.id FROM teams t
+WHERE t.id IN (SELECT tm.team_id FROM team_memberships tm WHERE tm.user_id = $1 AND tm.role = 'admin')
+ORDER BY t.id
+FOR UPDATE;
+
+-- name: ListTeamsUserIsLastActiveAdmin :many
+-- Teams in which the (active) user is an admin and no other active admin
+-- remains: deactivating the user would leave each of them without one.
+SELECT t.id, t.name
+FROM team_memberships tm
+JOIN teams t ON t.id = tm.team_id
+JOIN users me ON me.id = tm.user_id
+WHERE tm.user_id = $1
+  AND tm.role = 'admin'
+  AND me.is_active
+  AND NOT EXISTS (
+      SELECT 1 FROM team_memberships o
+      JOIN users ou ON ou.id = o.user_id
+      WHERE o.team_id = tm.team_id
+        AND o.role = 'admin'
+        AND o.user_id <> tm.user_id
+        AND ou.is_active
+  )
+ORDER BY t.name;
 
 -- name: GetUserByID :one
 SELECT id, display_name, email, is_active, created_at

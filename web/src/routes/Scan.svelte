@@ -212,7 +212,11 @@
     es.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data) as Record<string, unknown>;
-        if (msg.type === 'collection_changed') {
+        if (msg.type === 'session_revoked') {
+          // The session was ended server-side (removed from the team,
+          // deactivated, or disconnected from the desktop): stop, don't reconnect.
+          handleExpired();
+        } else if (msg.type === 'collection_changed') {
           noteCollectionChanged((msg.collection_id as string | undefined) ?? null);
         } else if (msg.type === 'scan_context_changed') {
           if (msg.context_type === 'kitting') {

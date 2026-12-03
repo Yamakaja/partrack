@@ -76,6 +76,15 @@ RETURNING claimed.old_pending AS pending_scan;
 -- name: DeleteScanSession :exec
 DELETE FROM scan_sessions WHERE id = $1 AND team_id = $2;
 
+-- name: DeleteScanSessionsForTeamMember :many
+-- Revokes the user's scan sessions in one team (they left it). Returns the ids
+-- so the caller can drop cached tokens and disconnect the phones.
+DELETE FROM scan_sessions WHERE user_id = $1 AND team_id = $2 RETURNING id;
+
+-- name: DeleteScanSessionsForUser :many
+-- Revokes all the user's scan sessions, in every team (they were deactivated).
+DELETE FROM scan_sessions WHERE user_id = $1 RETURNING id;
+
 -- name: DeleteExpiredScanSessions :exec
 DELETE FROM scan_sessions WHERE expires_at < NOW();
 

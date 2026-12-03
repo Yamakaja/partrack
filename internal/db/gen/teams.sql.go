@@ -29,10 +29,12 @@ func (q *Queries) CheckTeamMembership(ctx context.Context, arg CheckTeamMembersh
 }
 
 const countOtherTeamAdmins = `-- name: CountOtherTeamAdmins :one
-SELECT COUNT(*) FROM team_memberships
-WHERE team_id = $1
-  AND role = 'admin'
-  AND user_id <> $2
+SELECT COUNT(*) FROM team_memberships tm
+JOIN users u ON u.id = tm.user_id
+WHERE tm.team_id = $1
+  AND tm.role = 'admin'
+  AND tm.user_id <> $2
+  AND u.is_active
 `
 
 type CountOtherTeamAdminsParams struct {
@@ -40,8 +42,9 @@ type CountOtherTeamAdminsParams struct {
 	UserID pgtype.UUID `json:"user_id"`
 }
 
-// Admins of the team other than the given user: zero means that user is the
-// last one.
+// Active admins of the team other than the given user: zero means that user is
+// the last one. A deactivated user's admin membership does not count — they
+// cannot log in to manage the team.
 func (q *Queries) CountOtherTeamAdmins(ctx context.Context, arg CountOtherTeamAdminsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countOtherTeamAdmins, arg.TeamID, arg.UserID)
 	var count int64
@@ -291,6 +294,52 @@ func (q *Queries) ListTeamMembers(ctx context.Context, teamID pgtype.UUID) ([]Li
 	return items, nil
 }
 
+const listTeamsUserIsLastActiveAdmin = `-- name: ListTeamsUserIsLastActiveAdmin :many
+SELECT t.id, t.name
+FROM team_memberships tm
+JOIN teams t ON t.id = tm.team_id
+JOIN users me ON me.id = tm.user_id
+WHERE tm.user_id = $1
+  AND tm.role = 'admin'
+  AND me.is_active
+  AND NOT EXISTS (
+      SELECT 1 FROM team_memberships o
+      JOIN users ou ON ou.id = o.user_id
+      WHERE o.team_id = tm.team_id
+        AND o.role = 'admin'
+        AND o.user_id <> tm.user_id
+        AND ou.is_active
+  )
+ORDER BY t.name
+`
+
+type ListTeamsUserIsLastActiveAdminRow struct {
+	ID   pgtype.UUID `json:"id"`
+	Name string      `json:"name"`
+}
+
+// Teams in which the (active) user is an admin and no other active admin
+// remains: deactivating the user would leave each of them without one.
+func (q *Queries) ListTeamsUserIsLastActiveAdmin(ctx context.Context, userID pgtype.UUID) ([]ListTeamsUserIsLastActiveAdminRow, error) {
+	rows, err := q.db.Query(ctx, listTeamsUserIsLastActiveAdmin, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTeamsUserIsLastActiveAdminRow
+	for rows.Next() {
+		var i ListTeamsUserIsLastActiveAdminRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserTeams = `-- name: ListUserTeams :many
 SELECT
     t.id,
@@ -343,6 +392,22 @@ func (q *Queries) ListUserTeams(ctx context.Context, userID pgtype.UUID) ([]List
 	return items, nil
 }
 
+const lockAdminTeamRosters = `-- name: LockAdminTeamRosters :exec
+SELECT t.id FROM teams t
+WHERE t.id IN (SELECT tm.team_id FROM team_memberships tm WHERE tm.user_id = $1 AND tm.role = 'admin')
+ORDER BY t.id
+FOR UPDATE
+`
+
+// LockTeamRoster for every team the user is an admin of, in id order (a fixed
+// order, so two concurrent deactivations cannot deadlock). Held until the
+// transaction ends: deactivating one of a team's two admins serializes with
+// deactivating or demoting the other.
+func (q *Queries) LockAdminTeamRosters(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockAdminTeamRosters, userID)
+	return err
+}
+
 const lockTeamRoster = `-- name: LockTeamRoster :exec
 SELECT id FROM teams WHERE id = $1 FOR UPDATE
 `
@@ -355,7 +420,7 @@ func (q *Queries) LockTeamRoster(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
-const removeDirectoryMembership = `-- name: RemoveDirectoryMembership :exec
+const removeDirectoryMembership = `-- name: RemoveDirectoryMembership :execrows
 DELETE FROM team_memberships
 WHERE team_id = $1
   AND user_id = $2
@@ -369,9 +434,12 @@ type RemoveDirectoryMembershipParams struct {
 
 // Removes a membership only if it is still directory-managed; manual overrides
 // (and manually added memberships) survive a user leaving a directory group.
-func (q *Queries) RemoveDirectoryMembership(ctx context.Context, arg RemoveDirectoryMembershipParams) error {
-	_, err := q.db.Exec(ctx, removeDirectoryMembership, arg.TeamID, arg.UserID)
-	return err
+func (q *Queries) RemoveDirectoryMembership(ctx context.Context, arg RemoveDirectoryMembershipParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeDirectoryMembership, arg.TeamID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const removeTeamMember = `-- name: RemoveTeamMember :exec

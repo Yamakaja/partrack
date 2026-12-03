@@ -107,6 +107,62 @@ func (q *Queries) DeleteScanSession(ctx context.Context, arg DeleteScanSessionPa
 	return err
 }
 
+const deleteScanSessionsForTeamMember = `-- name: DeleteScanSessionsForTeamMember :many
+DELETE FROM scan_sessions WHERE user_id = $1 AND team_id = $2 RETURNING id
+`
+
+type DeleteScanSessionsForTeamMemberParams struct {
+	UserID pgtype.UUID `json:"user_id"`
+	TeamID pgtype.UUID `json:"team_id"`
+}
+
+// Revokes the user's scan sessions in one team (they left it). Returns the ids
+// so the caller can drop cached tokens and disconnect the phones.
+func (q *Queries) DeleteScanSessionsForTeamMember(ctx context.Context, arg DeleteScanSessionsForTeamMemberParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteScanSessionsForTeamMember, arg.UserID, arg.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteScanSessionsForUser = `-- name: DeleteScanSessionsForUser :many
+DELETE FROM scan_sessions WHERE user_id = $1 RETURNING id
+`
+
+// Revokes all the user's scan sessions, in every team (they were deactivated).
+func (q *Queries) DeleteScanSessionsForUser(ctx context.Context, userID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteScanSessionsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getActiveScanSessionForUser = `-- name: GetActiveScanSessionForUser :one
 SELECT id, token_hash, user_id, team_id, phone_connected, pending_scan, created_at, expires_at
 FROM scan_sessions

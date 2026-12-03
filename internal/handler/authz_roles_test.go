@@ -122,8 +122,9 @@ func TestFilterMode_ViewerAllowedRemovedMemberRejected(t *testing.T) {
 		fmt.Sprintf("/api/v1/teams/%s/members/%s", team, viewer), nil, ownerToken); status != http.StatusNoContent {
 		t.Fatalf("remove viewer: expected 204, got %d", status)
 	}
-	if _, status := testutil.Do(t, testEnv.Server, http.MethodGet, "/api/v1/scan/builds", nil, viewerScan); status != http.StatusForbidden {
-		t.Errorf("removed member's phone: expected 403, got %d", status)
+	// Removal revokes the phone's scan session outright.
+	if _, status := testutil.Do(t, testEnv.Server, http.MethodGet, "/api/v1/scan/builds", nil, viewerScan); status != http.StatusUnauthorized {
+		t.Errorf("removed member's phone: expected 401 (session revoked), got %d", status)
 	}
 }
 

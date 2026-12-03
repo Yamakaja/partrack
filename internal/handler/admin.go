@@ -163,7 +163,21 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	row, err := h.Queries.AdminUpdateUser(r.Context(), dbgen.AdminUpdateUserParams{
+	deactivating := req.IsActive != nil && !*req.IsActive
+
+	tx, err := h.DB.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	defer tx.Rollback(r.Context()) //nolint:errcheck
+	qtx := h.Queries.WithTx(tx)
+
+	// A team's last active admin cannot be deactivated (409 LAST_ADMIN).
+	if deactivating && !guardDeactivateLastAdmin(w, r, qtx, userID) {
+		return
+	}
+	row, err := qtx.AdminUpdateUser(r.Context(), dbgen.AdminUpdateUserParams{
 		ID:          userID,
 		DisplayName: req.DisplayName,
 		Email:       req.Email,
@@ -179,10 +193,29 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If deactivating, immediately clear all sessions and API tokens.
-	if req.IsActive != nil && !*req.IsActive {
-		_ = h.Queries.DeleteSessionsByUserID(r.Context(), userID)
-		_ = h.Queries.DeleteTokensByUserID(r.Context(), userID)
+	// If deactivating, immediately clear all sessions, API tokens and scan
+	// sessions (phones), in every team.
+	var scanIDs []pgtype.UUID
+	if deactivating {
+		if err := qtx.DeleteSessionsByUserID(r.Context(), userID); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+			return
+		}
+		if err := qtx.DeleteTokensByUserID(r.Context(), userID); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+			return
+		}
+		if scanIDs, err = qtx.DeleteScanSessionsForUser(r.Context(), userID); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	if deactivating {
+		h.afterUserDeactivated(userID, scanIDs)
 	}
 
 	// Re-fetch has_password from the admin view.

@@ -17,6 +17,7 @@
   import { Label } from '$lib/components/ui/label/index.js';
   import { Dialog } from 'bits-ui';
   import { pushToast } from '$lib/stores/toasts.svelte.js';
+  import { ApiError } from '$lib/api/client.js';
   import { UserPlus } from 'lucide-svelte';
 
   const qc = useQueryClient();
@@ -141,7 +142,20 @@
       qc.invalidateQueries({ queryKey: ['admin', 'users'] });
       pushToast('success', confirmUser.is_active ? 'User deactivated' : 'User reactivated');
     } catch (err: any) {
-      pushToast('error', 'Failed to update user', err.message);
+      if (err instanceof ApiError && err.code === 'LAST_ADMIN') {
+        // The server lists the teams this user is the last active admin of.
+        const teams = Array.isArray(err.data.teams) ? (err.data.teams as { name: string }[]) : [];
+        const names = teams.map((t) => t.name).join(', ');
+        pushToast(
+          'error',
+          `Can't deactivate ${confirmUser.display_name}`,
+          names
+            ? `They are the last active admin of ${names}. Promote another member to admin there first.`
+            : err.message,
+        );
+      } else {
+        pushToast('error', 'Failed to update user', err.message);
+      }
     } finally {
       toggling = false;
       confirmUser = null;
@@ -364,7 +378,7 @@
   title={confirmUser?.is_active ? 'Deactivate User' : 'Reactivate User'}
   description={confirmUser
     ? confirmUser.is_active
-      ? `Deactivate ${confirmUser.display_name}? All their sessions will be revoked immediately.`
+      ? `Deactivate ${confirmUser.display_name}? All their sessions, API tokens and phone scanner sessions will be revoked immediately. A team's last active admin cannot be deactivated.`
       : `Reactivate ${confirmUser.display_name}?`
     : ''}
   confirmLabel={toggling ? 'Saving…' : confirmUser?.is_active ? 'Deactivate' : 'Reactivate'}
