@@ -30,6 +30,9 @@ type e2eEnv struct {
 	url    string
 	config string
 	cache  string
+	// flush waits for the activity recorder, which writes asynchronously, so a
+	// test can read the history an edit just recorded.
+	flush func()
 }
 
 func newE2E(t *testing.T) *e2eEnv {
@@ -66,7 +69,14 @@ func newE2E(t *testing.T) *e2eEnv {
 	importPollInterval, submitRetryInterval = 100*time.Millisecond, 100*time.Millisecond
 
 	dir := t.TempDir()
-	return &e2eEnv{t: t, pool: pool, url: srv.URL, config: dir + "/config", cache: dir + "/cache"}
+	flush := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := h.Activity.Flush(ctx); err != nil {
+			t.Fatalf("flushing activity: %v", err)
+		}
+	}
+	return &e2eEnv{t: t, pool: pool, url: srv.URL, config: dir + "/config", cache: dir + "/cache", flush: flush}
 }
 
 // resetCommandFlags returns every flag in the tree to its default, since cobra
@@ -261,4 +271,37 @@ func TestE2EWorkflow(t *testing.T) {
 
 	// Value-aware search reaches the real query path.
 	e.must("parts", "E2E")
+
+	// Where-used, after the whole lifecycle: the BOM line, the order that bought
+	// it, the build that consumed it and the checkout that withdrew it.
+	usage := e.json("used-by", "E2E-CAP")
+	for _, section := range []string{"bom_usages", "orders", "builds", "checkouts"} {
+		if rows, _ := usage[section].([]any); len(rows) != 1 {
+			t.Errorf("used-by %s = %v, want one row", section, usage[section])
+		}
+	}
+	out = e.must("used-by", "E2E-CAP")
+	for _, want := range []string{"PROJECTS", "E2E-Board", "ORDERS", "E2E-T-1", "BUILDS", "CHECKOUTS", "repair"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("used-by output is missing %q:\n%s", want, out)
+		}
+	}
+	// Rows are numbered across sections, each @N its own kind: project, order,
+	// build, checkout.
+	if p := e.json("projects", "show", "@1")["project"].(map[string]any); p["name"] != "E2E-Board" {
+		t.Errorf("@1 after used-by = %v, want the project", p["name"])
+	}
+	e.must("used-by", "E2E-CAP")
+	if o := e.json("orders", "show", "@2")["order"].(map[string]any); o["external_reference"] != "E2E-T-1" {
+		t.Errorf("@2 after used-by = %v, want order E2E-T-1", o["external_reference"])
+	}
+	e.must("builds", "show", "@3")
+	e.must("checkouts", "show", "@4")
+	if _, err := e.run("show", "@1"); exitCodeOf(err) != ExitUsage {
+		t.Errorf("pt show @1 on a project row: exit %d, want %d", exitCodeOf(err), ExitUsage)
+	}
+	out = e.must("used-by", "E2E-CAP", "--section", "checkouts")
+	if strings.Contains(out, "ORDERS") || !strings.Contains(out, "CHECKOUTS") {
+		t.Errorf("--section checkouts printed:\n%s", out)
+	}
 }

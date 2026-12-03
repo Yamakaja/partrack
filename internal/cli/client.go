@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,19 @@ type APIError struct {
 	Status  int
 	Message string `json:"error"`
 	Code    string `json:"code"`
+	// Body is the raw response, for the few errors that carry more than a
+	// message — a 409 PART_EXISTS names the part that holds the identity.
+	Body []byte `json:"-"`
+}
+
+// apiErrorCode returns the server's error code when err is an API error with
+// that status, and "" otherwise.
+func apiErrorCode(err error, status int) (*APIError, string) {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == status {
+		return apiErr, apiErr.Code
+	}
+	return nil, ""
 }
 
 func (e *APIError) Error() string {
@@ -108,6 +122,12 @@ func (c *Client) Put(ctx context.Context, path string, body, out any) error {
 // Delete performs a DELETE.
 func (c *Client) Delete(ctx context.Context, path string) error {
 	return c.do(ctx, http.MethodDelete, path, nil, nil, nil)
+}
+
+// DeleteJSON performs a DELETE that carries a JSON body and answers with one,
+// for the endpoints that narrow a delete to a selection.
+func (c *Client) DeleteJSON(ctx context.Context, path string, body, out any) error {
+	return c.do(ctx, http.MethodDelete, path, nil, body, out)
 }
 
 // GetRaw performs a GET and returns the body undecoded, for the endpoints that
@@ -206,6 +226,7 @@ func (c *Client) apiError(resp *http.Response, method, path string) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if len(data) > 0 {
 		_ = json.Unmarshal(data, apiErr)
+		apiErr.Body = data
 	}
 	if apiErr.Message == "" {
 		status := strings.ToLower(http.StatusText(resp.StatusCode))

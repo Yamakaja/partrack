@@ -293,6 +293,8 @@ func listCommandFor(kind string) string {
 		return "pt parts"
 	case kindProject, kindOrder, kindBuild, kindCheckout:
 		return "pt " + kind + "s list"
+	case kindList:
+		return "pt lists"
 	case kindLocation, kindMixed:
 		return "pt find <text>"
 	default:

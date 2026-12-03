@@ -4,7 +4,8 @@
 stock levels and locations, distributor listings, notes and datasheets, and the
 whole workflow around them — create a project, import its BOM, resolve the
 lines, plan and submit a build, convert the cart into orders, receive them,
-assemble, and check parts out. It is built for non-interactive use — every
+assemble, and check parts out — plus correcting the catalog itself, finding
+everywhere a part is used, and keeping lists of parts. It is built for non-interactive use — every
 input is a flag or an argument and nothing ever prompts, plain column-aligned
 text by default, `--format json` for anything that gets parsed, data on stdout
 and diagnostics on stderr.
@@ -107,6 +108,8 @@ matched against whatever identifies that kind:
 | BOM line | a designator (`R12`), or a line id prefix |
 | cart item | the part in the cart, by any part form above |
 | order line | the SKU, then the part's MPN, or a line id prefix |
+| list | the list name — yours and the team's shared ones, archived included |
+| list row | the part on the list, by any part form above |
 
 A BOM line is looked up in a revision: the one named by `-P/--project` and
 `--revision`, else the revision the last BOM command (`bom show`, `bom stock`,
@@ -123,15 +126,17 @@ pt orders show @1          # the first order
 pt show @1                 # exits 2: the last listing was orders
 ```
 
-`pt cart show` and `pt bom show` are the exceptions that prove the rule: their
-rows *are* parts, so they leave `@N` addressing parts — `pt show @2` on a cart
-row is the useful next step. The same `@N` also names the **row** to the
-commands that take one: after `pt bom show`, `pt bom resolve @3 …` acts on line
-3, and after `pt cart show`, `pt cart set @2 -q 50` on cart item 2.
+`pt cart show`, `pt bom show` and `pt lists show` are the exceptions that prove
+the rule: their rows *are* parts, so they leave `@N` addressing parts — `pt show
+@2` on a cart row is the useful next step. The same `@N` also names the **row**
+to the commands that take one: after `pt bom show`, `pt bom resolve @3 …` acts
+on line 3, after `pt cart show`, `pt cart set @2 -q 50` on cart item 2, and
+after `pt lists show Bench`, `pt lists check Bench @2` on row 2. (Name the list
+itself by name there: `@1` now means a row, not a list.)
 
-`pt find` numbers its rows across every kind it found, and each `@N` keeps its
-own kind: `pt show @1` on a part row, `pt orders show @5` on an order row. A
-command asked for the wrong kind exits 2, as above.
+`pt find` and `pt used-by` number their rows across every kind they found, and
+each `@N` keeps its own kind: `pt show @1` on a part row, `pt orders show @5` on
+an order row. A command asked for the wrong kind exits 2, as above.
 
 ## Commands
 
@@ -146,6 +151,9 @@ command asked for the wrong kind exits 2, as above.
 | `pt stock <part>` | on-hand vs reserved vs free, thresholds, location, ledger |
 | `pt where [part]` | locate a part, list a location's contents, or print the storage tree |
 | `pt find <text>` | one search across parts, projects, revisions, orders, builds and locations |
+| `pt used-by <part>` | everywhere the team uses a part: BOMs, orders, builds, checkouts, the cart, lists |
+| `pt part history <part>` | who edited a part, when, from which team, and what changed |
+| `pt lists` / `lists show <list>` | your lists of parts and the team's shared ones; a list's rows and ticks |
 
 **The workflow: BOM → shortfall → cart → order → build**
 
@@ -184,6 +192,12 @@ command asked for the wrong kind exits 2, as above.
 | `pt checkout <part> N [<part> N…]` | withdraw parts for use outside a build |
 | `pt where mv <part>… <location>` | move parts to a storage location |
 | `pt locations [tree]` / `new` / `rename` / `rm` | manage the storage tree |
+| `pt part set <part>` | change a part's MPN, manufacturer, descriptions, category, package, datasheet, lifecycle |
+| `pt part alias <part> [add\|rm …]` | a part's alternative part numbers |
+| `pt part param <part> name=value… [--rm name]` | set or remove a part's own parameter values |
+| `pt part regenerate-name <part>` | rename a generic part from its parameters |
+| `pt lists new` / `rename` / `share` / `unshare` / `archive` / `unarchive` / `rm` | manage a list |
+| `pt lists add` / `remove` / `check` / `uncheck` | a list's rows, and ticking them off |
 
 **Everything else**
 
@@ -200,8 +214,9 @@ Two flags take an **optional** value and so require it attached:
 Bare `--history` / `--params` use their defaults; detached, the value is left
 behind as a stray argument and the command exits 2 saying so.
 
-Reading anything, the cart included, needs only the **viewer** role. Writes need
-**member**, except cart and order writes (`pt cart add…convert`, `pt orders
+Reading anything, the cart included, needs only the **viewer** role — except
+lists, which are personal working sets and need **member** even to read. Writes
+need **member**, except cart and order writes (`pt cart add…convert`, `pt orders
 edit…cancel`, receiving included), which need **purchaser**. A role you do not
 hold comes back as exit **3**.
 
@@ -548,9 +563,12 @@ Every write follows the same rules:
 - **Flags, never prompts.** Every input is an argument or a flag, so a script
   or an agent can drive `pt` unattended.
 - **`--yes` guards what cannot be taken back.** Cancelling (builds, orders),
-  clearing or removing (cart items, substitutes, locations), converting the
-  cart, assembling a build and exporting an order refuse without `--yes`. They
-  print what they *would* have done and exit **7**, having sent nothing.
+  clearing or removing (cart items, substitutes, locations, a part's aliases and
+  parameter values, list rows, a whole list), converting the cart, assembling a
+  build, exporting an order, and sweeping every tick on a list (`--all`,
+  `--none`, `--invert`) refuse without `--yes`. They print what they *would*
+  have done and exit **7**, having sent nothing. Setting a field — even to empty
+  — is not a removal: every part edit is in `pt part history`.
 - **`--dry-run` previews** where there is something to preview: `pt bom import`
   shows the revision it would post, `pt bom accept --fuzzy` lists the lines it
   would accept.
@@ -633,6 +651,91 @@ part with no inventory entry gets one first. `pt checkout` records a withdrawal
 as a checkout rather than a bare adjustment. It fails, changing nothing, if any
 part is short. A warning on stderr flags dipping into stock reserved for a build.
 
+### Editing parts
+
+```sh
+pt part set @1 --desc "10k 1% 0402 thick film" --package 0402
+pt part set LM358DR --mpn LM358DRG4 --keep-old-mpn
+pt part set @1 --short ''                       # '' clears a field
+pt part alias LM358DR add LM358-DR
+pt part alias LM358DR rm LM358-DR --yes
+pt part param @1 resistance=4k7 tolerance=1%
+pt part param @1 --rm tolerance --yes
+pt part history @1
+pt part regenerate-name @1                      # a generic part, after its params changed
+```
+
+Every part write names the acting team (`?team_id=`): a **global** part is
+shared by every team, any member may correct it, and the edit is recorded
+against them and their team. `pt part history` reads that record across all
+teams, newest first, with each field's old and new value. Fields you set are
+**pinned** — `pt show` lists them under *Edited by hand* — so a later
+distributor enrichment does not overwrite them; lifecycle is the exception and
+follows the distributor again.
+
+A part keeps an MPN or a description; an edit that would leave neither is
+refused. Renaming onto an MPN and manufacturer another part already has is
+refused too (exit 1, nothing changed) and the other part is printed and becomes
+`@1`, so `pt show @1` looks at it. `--keep-old-mpn` keeps the replaced MPN as an
+alias, which BOM import and the scanner fall back to.
+
+`pt part alias` lists aliases with their source. Only the ones added by hand can
+be removed; distributor aliases are replaced on each enrichment.
+
+`pt part param` names a parameter by its slug (`pt filters`), its display name,
+or the name it already has on the part. Overriding a distributor value reuses
+that parameter's name, so the override takes its registry mapping; a name the
+registry does not know is stored as **free text** (said on stderr) — shown, but
+never matched by a filter. Values go through the same SI grammar as `--param`,
+and one that does not read as a number is flagged. With no `name=value`, the
+command lists the part's parameters. Removing a value reverts to the
+distributor's, where there is one.
+
+### Where a part is used
+
+```sh
+pt used-by LM358DR
+pt used-by @1 --section projects,builds
+pt used-by @1 --all-revisions
+```
+
+Sections: the BOMs naming the part (as the part, or as an approved substitute
+for another), the orders that bought it, the builds that reserve or consumed
+it, the checkouts that withdrew it, the cart, and the lists it is on. BOM rows
+come from each project's **current** revision; rows on superseded revisions are
+counted in a footer and shown with `--all-revisions`. Rows are numbered across
+sections and `@N` keeps each row's kind — a BOM row is its project. Cart rows
+are not numbered (`pt cart show` numbers the cart). `--format json` returns the
+server's whole usage payload.
+
+### Lists
+
+```sh
+pt lists                                         # mine, then the team's shared ones
+pt lists new "Bench restock" --shared
+pt lists add "Bench restock" LM358DR 10 --note "drawer B"
+pt lists add "Bench restock" --from-search 10k 0402 --in-stock
+pt lists show "Bench restock"
+pt lists check "Bench restock" @2 @3             # rows of the listing just shown
+pt lists check "Bench restock" --none --yes      # clear every tick
+pt lists remove "Bench restock" LM358DR --yes
+pt lists archive "Bench restock"
+pt lists rm "Old list" --yes
+```
+
+A list is private to its owner until shared. On a shared list any member may
+add, remove and tick rows; renaming, sharing, archiving and deleting stay with
+the owner, and `pt` says whose list it is (exit 3) rather than trying. An
+archived list is always private: archiving a shared list unshares it, and it
+must be unarchived before it can be shared again. `pt lists` hides archived
+lists unless `--archived`.
+
+Adding a part already on a list adds to its quantity. `--from-search` takes the
+words and filters of `pt parts` — read the same way, echoed on stderr — and adds
+every match, across all pages, as rows without a quantity (the server refuses
+above 2000). Ticks are stored, with who made them, so a teammate or the phone's
+Pick mode sees them; a row ticked again keeps its original tick.
+
 ## Caching
 
 `pt` caches **only reference data** — the category tree and the parameter
@@ -669,12 +772,9 @@ A 409 from the server (a state conflict) exits **1**.
 
 ## Known limits
 
-- **No part editing, lists or "where used" yet.** The server now has the
-  endpoints (`PATCH /parts/{id}`, `GET /parts/{id}/history`,
-  `/collections`, `GET /teams/{t}/parts/{p}/usage`), but `pt part set|param|
-  alias|history`, `pt lists` and `pt used-by` are not built. `pt stock <part>`
-  gets close to "where used" from the other direction: it lists the builds
-  reserving the part.
+- **A list row's quantity and note cannot be rewritten from `pt`.** `pt lists
+  add` sets them when adding (adding again sums the quantity); replacing either
+  afterwards, and the list's quantity-capture toggle, are web/phone only.
 - **Distributor stock and price are not in the search response.** Your own
   inventory rides along free with `GET /parts`; distributor availability costs
   one call per part, so it appears in `pt show`, not in `pt parts`.

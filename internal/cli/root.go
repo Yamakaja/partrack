@@ -168,6 +168,9 @@ func init() {
 		checkoutCmd,
 		locationsCmd,
 		findCmd,
+		partCmd,
+		usedByCmd,
+		listsCmd,
 	)
 }
 

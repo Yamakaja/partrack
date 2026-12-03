@@ -84,6 +84,8 @@ func rowKindPlural(rowKind string) string {
 		return "BOM lines"
 	case rowCartItem:
 		return "cart items"
+	case rowListItem:
+		return "list rows"
 	}
 	return rowKind + "s"
 }

@@ -1,6 +1,6 @@
 ---
 name: partrack
-description: Research the user's own electronics parts inventory (partrack) from the command line — what parts are on hand, where they are stored, their specs, datasheets, distributor listings and notes, parametric search of the catalog, plus the workflow around it: projects and their BOM revisions, stock checks for a build, the cart, orders, builds and checkouts — and, when asked, operating that workflow (creating projects, importing and resolving BOMs, planning and assembling builds, converting the cart, receiving orders, checking out and adjusting stock, moving parts). Use when asked what is in stock, whether a design can be built from inventory, what is on order, what a build is waiting for, where a part lives, for the specs of a part the user already owns, or to carry out one of those workflow steps.
+description: Research the user's own electronics parts inventory (partrack) from the command line — what parts are on hand, where they are stored, their specs, datasheets, distributor listings and notes, parametric search of the catalog, plus the workflow around it: projects and their BOM revisions, stock checks for a build, the cart, orders, builds and checkouts, where a part is used, a part's edit history, and the user's lists of parts — and, when asked, operating that workflow (creating projects, importing and resolving BOMs, planning and assembling builds, converting the cart, receiving orders, checking out and adjusting stock, moving parts, correcting a part's identity, aliases or parameters, managing lists). Use when asked what is in stock, whether a design can be built from inventory, what is on order, what a build is waiting for, where a part lives or is used, for the specs of a part the user already owns, what is on a list, or to carry out one of those workflow steps.
 ---
 
 # Parts inventory research (`pt`)
@@ -12,9 +12,10 @@ catalog question — the DigiKey research skill (`dks`) covers it, and the two
 are complements.
 
 `pt` reads everything the server holds — the catalog and stock room, projects
-and their BOM revisions, the cart, orders, builds and checkouts — and it can
-also **change** it: import a BOM, resolve lines, plan and assemble builds,
-convert the cart, receive orders, check parts out and adjust stock. It can also
+and their BOM revisions, the cart, orders, builds and checkouts, lists, where a
+part is used and who edited it — and it can also **change** it: import a BOM,
+resolve lines, plan and assemble builds, convert the cart, receive orders, check
+parts out and adjust stock, correct a part, keep lists. It can also
 read a BOM file locally and tell you what the import will make of it — see
 **Cross-checking a BOM** below.
 
@@ -92,11 +93,14 @@ an id prefix.
 
 **`@N` belongs to the kind of the last listing.** After `pt orders list`, `@1`
 is an order and `pt show @1` fails with exit 2 rather than fetching some
-unrelated part. Two commands deliberately leave `@N` on parts, because their
-rows *are* parts: `pt cart show` and `pt bom show` (and `pt bom stock`). The
-same `@N` names the *row* to commands that take one: `pt bom resolve @3 …`
-acts on BOM line 3, `pt cart set @2 -q 50` on cart item 2. `pt find` numbers
-rows across kinds and each `@N` keeps its own kind.
+unrelated part. Three commands deliberately leave `@N` on parts, because their
+rows *are* parts: `pt cart show`, `pt bom show` (and `pt bom stock`) and
+`pt lists show`. The same `@N` names the *row* to commands that take one:
+`pt bom resolve @3 …` acts on BOM line 3, `pt cart set @2 -q 50` on cart item
+2, `pt lists check Bench @2` on list row 2 (name the list by name there — `@1`
+is a row now). `pt find` and `pt used-by` number rows across kinds and each
+`@N` keeps its own kind; a list is addressed by name, `@N` from `pt lists`, or
+an id prefix.
 
 A BOM line can also be named by designator (`R12`), in the revision the last
 BOM command used unless `-P/--project` and `--revision` say otherwise. An order
@@ -179,6 +183,18 @@ pt show @1                              # or --only params,listings
 pt --format json show @1 | jq -r '.part.datasheet_url'
 pt --format json show @1 | jq -c '.part.listings[]
   | {distributor_name, sku, stock_available, unit_price, moq}'
+
+# Where is this part used?  (BOMs, orders, builds, checkouts, cart, lists)
+pt used-by LM358DR                      # current revisions; --all-revisions for superseded
+pt --format json used-by @1 | jq '.summary'
+pt orders show @3                       # rows keep their kind: a BOM row is its project
+
+# Who changed this part, and what was it before?
+pt part history @1
+
+# What is on my lists / the team's shared lists?
+pt lists
+pt lists show "Bench restock"           # rows, quantities, notes, who ticked what
 ```
 
 Choose columns with `--fields` rather than post-filtering in jq: available are
@@ -261,7 +277,9 @@ The rules every write follows, and what they mean for you:
 - **Flags only, no prompts** — every write runs unattended.
 - **`--yes` guards the irreversible**: cancelling a build or order, removing
   cart items or substitutes, clearing the cart, converting it, assembling a
-  build, exporting an order, deleting a location. Without it, `pt` prints what
+  build, exporting an order, deleting a location; removing a part's aliases or
+  parameter values; removing list rows, deleting a list, and sweeping every
+  tick on a list (`check --all|--none|--invert`). Without it, `pt` prints what
   it *would* do and exits **7**, having sent nothing. **Pass `--yes` only when
   the user has confirmed that specific action.** The exit-7 message is a good
   thing to show them when asking.
@@ -301,6 +319,22 @@ pt stock set LM358DR 37 --reason stocktake       # adjusts by the difference
 pt stock set LM358DR --location "Drawer A" --min 10 --reorder 50
 pt where mv LM358DR LM2904DR "Drawer B"
 pt locations new "Drawer C" --parent "Cabinet 1"
+
+# Correcting the catalog (a global part is shared: every edit is in its history)
+pt part set @1 --desc "10k 1% 0402 thick film" --package 0402
+pt part set LM358DR --mpn LM358DRG4 --keep-old-mpn   # old MPN kept as an alias
+pt part alias LM358DR add LM358-DR
+pt part param @1 resistance=4k7 tolerance=1%        # slug, display name, or the part's own name
+pt part param @1 --rm tolerance --yes               # back to the distributor's value
+pt part regenerate-name @1                          # a generic part, after its params changed
+
+# Lists
+pt lists new "Bench restock" --shared
+pt lists add "Bench restock" LM358DR 10 --note "drawer B"
+pt lists add "Bench restock" --from-search 10k 0402 --in-stock   # pt parts words + filters
+pt lists check "Bench restock" LM358DR
+pt lists remove "Bench restock" LM358DR --yes
+pt lists archive "Bench restock"
 ```
 
 Worth knowing:
@@ -319,6 +353,16 @@ Worth knowing:
 - **`pt checkout` fails as a whole** if any part is short, changing nothing.
   Taking stock that a build reserved is allowed, with a warning on stderr; pass
   that warning on.
+- **Part edits are pinned and shared.** A field set by hand is kept over later
+  distributor data (`pt show` lists it under *Edited by hand*), and on a global
+  part every team sees the change. A rename onto another part's MPN and
+  manufacturer is refused (exit 1) and that part becomes `@1` — report it; do
+  not merge or rename around it. A parameter name the registry does not know is
+  stored as free text and is never matched by a filter; `pt` says so on stderr.
+- **Lists are personal until shared.** On a shared list anyone may add, remove
+  and tick rows, but only the owner may rename, share, archive or delete it
+  (exit 3 otherwise). Reading lists needs the member role. Ticks record who made
+  them; a sweep on a shared list rewrites a teammate's ticks — ask first.
 
 ## Cross-checking a BOM before it is imported
 
@@ -404,11 +448,8 @@ changes**); the same file reads the same way in both commands.
 
 ## Limits worth stating rather than working around
 
-- **No part editing, lists or "where used" in `pt` yet.** Editing a part's
-  MPN, parameters or aliases, the team's part lists, and "which projects use
-  this part" exist in the web UI but have no command. You can get close to
-  "where used" from the other side: `pt stock <part>` lists the builds
-  reserving it, and `pt bom show <project>` lists what one project consumes.
+- **A list row's quantity and note are set only when adding.** Adding the part
+  again sums the quantity; replacing a quantity or note is web/phone only.
 - **Distributor stock and price are not in search results.** They cost one
   call per part, so they appear in `pt show`, not `pt search`.
 - **Distributor configs, the dashboard and the activity log have no commands

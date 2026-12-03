@@ -150,6 +150,10 @@ func printIdentity(p *PartDetail, note *partNote) {
 	if len(p.Aliases) > 0 {
 		pairs = append(pairs, [2]string{"Aliases", strings.Join(p.Aliases, ", ")})
 	}
+	if len(p.UserEditedFields) > 0 {
+		// Pinned fields are why an enrichment did not change what a person set.
+		pairs = append(pairs, [2]string{"Edited by hand", strings.Join(p.UserEditedFields, ", ")})
+	}
 	if p.DatasheetURL != nil && *p.DatasheetURL != "" {
 		pairs = append(pairs, [2]string{"Datasheet", *p.DatasheetURL})
 	}

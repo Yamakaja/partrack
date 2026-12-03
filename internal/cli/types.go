@@ -43,6 +43,10 @@ type (
 	CartListing      = apitypes.CartListing
 	CheckoutListItem = apitypes.CheckoutListItem
 	CheckoutDetail   = apitypes.CheckoutDetail
+
+	PartHistory   = apitypes.PartHistory
+	PartEditEvent = apitypes.PartEditEvent
+	PartUsage     = apitypes.PartUsage
 )
 
 // List is the standard {total, limit, offset, items} envelope.

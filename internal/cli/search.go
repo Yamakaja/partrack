@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // searchOptions are the `pt parts` flags. Named so tests can reset them in one
@@ -90,115 +91,11 @@ func runSearch(ctx context.Context, query string) error {
 		return err
 	}
 
-	q := url.Values{}
-	q.Set("team_id", teamID)
-	if searchFlags.mpn != "" {
-		q.Set("mpn", searchFlags.mpn)
+	pq, err := searchFlags.buildQuery(ctx, teamID, query)
+	if err != nil {
+		return err
 	}
-	pkg := searchFlags.pkg
-	if searchFlags.scope != "" {
-		if searchFlags.scope != "global" && searchFlags.scope != "team" {
-			return exitErrf(ExitUsage, "--scope must be global or team")
-		}
-		q.Set("scope", searchFlags.scope)
-	}
-	stock := searchFlags.stock
-	if searchFlags.inStock {
-		stock = append(stock, "in")
-	}
-	if v := normalizeStockStatus(stock); v != "" {
-		q.Set("stock_status", v)
-	}
-	if v := normalizeLifecycle(searchFlags.lifecycle); v != "" {
-		q.Set("lifecycle_status", v)
-	}
-
-	words := strings.Fields(query)
-	interpret := !searchFlags.literal && len(words) > 0
-
-	// Category resolution also decides whether parameter columns are available:
-	// the server only attaches them when a category filter is present.
-	var category *Category
-	var filters []*paramFilter
-	var tq textQuery
-	if searchFlags.category != "" || len(searchFlags.params) > 0 || interpret {
-		rd, err := ap.loadRefData(ctx)
-		if err != nil {
-			return err
-		}
-		if searchFlags.category != "" {
-			category, err = rd.resolveCategory(searchFlags.category)
-			if err != nil {
-				return err
-			}
-		}
-		specs := splitParamSpecs(searchFlags.params)
-		if interpret {
-			valueParam := ""
-			if category != nil {
-				valueParam, _, _ = rd.effectiveProfile(category)
-			}
-			tq, err = interpretQuery(words, valueParam, pkg != "")
-			if err != nil {
-				return err
-			}
-			words = tq.Text
-			if tq.interpreted() {
-				fmt.Fprintf(os.Stderr, "pt: read %q as %s (--literal to search the words as text)\n",
-					query, tq.describe())
-			}
-			if tq.CategorySlug != "" && category == nil {
-				if c, err := rd.resolveCategory(tq.CategorySlug); err == nil {
-					category = c
-				} else {
-					fmt.Fprintf(os.Stderr, "pt: warning: no %s category on this server, so not filtering by one\n",
-						tq.CategorySlug)
-				}
-			}
-			if tq.Package != "" {
-				pkg = tq.Package
-			}
-			for _, p := range tq.Params {
-				if rd.paramBySlug(p.Slug) == nil {
-					// A registry without the parameter cannot filter by it; the
-					// word still narrows as text rather than vanishing.
-					fmt.Fprintf(os.Stderr, "pt: warning: no %s parameter on this server, searching %q as text\n",
-						p.Slug, p.Raw)
-					words = append(words, p.Raw)
-					continue
-				}
-				specs = append(specs, p.Slug+"="+p.Raw)
-			}
-		}
-		if category != nil {
-			q.Set("category_id", strconv.FormatInt(int64(category.ID), 10))
-		}
-		for _, spec := range specs {
-			f, err := parseParamSpec(spec, rd, searchFlags.tolerance)
-			if err != nil {
-				return err
-			}
-			f.apply(q)
-			if warn := f.rangeCaveat(); warn != "" {
-				fmt.Fprintf(os.Stderr, "pt: warning: %s\n", warn)
-			}
-			filters = append(filters, f)
-		}
-	}
-	if len(words) > 0 {
-		q.Set("q", strings.Join(words, " "))
-	}
-	if pkg != "" {
-		q.Set("package", pkg)
-	}
-
-	if searchFlags.location != "" {
-		locID, _, err := ap.resolveLocation(ctx, teamID, searchFlags.location)
-		if err != nil {
-			return err
-		}
-		q.Set("storage_location_id", locID)
-	}
+	q, category, filters, tq, pkg := pq.q, pq.category, pq.filters, pq.tq, pq.pkg
 
 	wantParams := searchFlags.withParams || len(searchFlags.showParams) > 0
 	if wantParams && category == nil {
@@ -304,6 +201,134 @@ func runSearch(ctx context.Context, query string) error {
 	writeTable(ap.out, numberedHeader(cols, paramCols), rows)
 	fmt.Fprintln(ap.out, searchFooter(len(items), resp.Total, category, filters, pkg))
 	return nil
+}
+
+// partQuery is a parts search translated into GET /parts query parameters,
+// with what the translation decided kept alongside for the footer and JSON.
+type partQuery struct {
+	q        url.Values
+	category *Category
+	filters  []*paramFilter
+	tq       textQuery
+	pkg      string
+}
+
+// buildQuery turns the filter flags and free text into the query GET /parts
+// takes. It is shared with every command that hands the server "the parts
+// matching this search" (`pt lists add --from-search`), so the two
+// can never read the same words differently.
+func (o *searchOptions) buildQuery(ctx context.Context, teamID, query string) (*partQuery, error) {
+	q := url.Values{}
+	q.Set("team_id", teamID)
+	if o.mpn != "" {
+		q.Set("mpn", o.mpn)
+	}
+	pkg := o.pkg
+	if o.scope != "" {
+		if o.scope != "global" && o.scope != "team" {
+			return nil, exitErrf(ExitUsage, "--scope must be global or team")
+		}
+		q.Set("scope", o.scope)
+	}
+	stock := o.stock
+	if o.inStock {
+		stock = append(stock, "in")
+	}
+	if v := normalizeStockStatus(stock); v != "" {
+		q.Set("stock_status", v)
+	}
+	if v := normalizeLifecycle(o.lifecycle); v != "" {
+		q.Set("lifecycle_status", v)
+	}
+
+	words := strings.Fields(query)
+	interpret := !o.literal && len(words) > 0
+
+	// Category resolution also decides whether parameter columns are available:
+	// the server only attaches them when a category filter is present.
+	var category *Category
+	var filters []*paramFilter
+	var tq textQuery
+	if o.category != "" || len(o.params) > 0 || interpret {
+		rd, err := ap.loadRefData(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if o.category != "" {
+			category, err = rd.resolveCategory(o.category)
+			if err != nil {
+				return nil, err
+			}
+		}
+		specs := splitParamSpecs(o.params)
+		if interpret {
+			valueParam := ""
+			if category != nil {
+				valueParam, _, _ = rd.effectiveProfile(category)
+			}
+			tq, err = interpretQuery(words, valueParam, pkg != "")
+			if err != nil {
+				return nil, err
+			}
+			words = tq.Text
+			if tq.interpreted() {
+				fmt.Fprintf(os.Stderr, "pt: read %q as %s (--literal to search the words as text)\n",
+					query, tq.describe())
+			}
+			if tq.CategorySlug != "" && category == nil {
+				if c, err := rd.resolveCategory(tq.CategorySlug); err == nil {
+					category = c
+				} else {
+					fmt.Fprintf(os.Stderr, "pt: warning: no %s category on this server, so not filtering by one\n",
+						tq.CategorySlug)
+				}
+			}
+			if tq.Package != "" {
+				pkg = tq.Package
+			}
+			for _, p := range tq.Params {
+				if rd.paramBySlug(p.Slug) == nil {
+					// A registry without the parameter cannot filter by it; the
+					// word still narrows as text rather than vanishing.
+					fmt.Fprintf(os.Stderr, "pt: warning: no %s parameter on this server, searching %q as text\n",
+						p.Slug, p.Raw)
+					words = append(words, p.Raw)
+					continue
+				}
+				specs = append(specs, p.Slug+"="+p.Raw)
+			}
+		}
+		if category != nil {
+			q.Set("category_id", strconv.FormatInt(int64(category.ID), 10))
+		}
+		for _, spec := range specs {
+			f, err := parseParamSpec(spec, rd, o.tolerance)
+			if err != nil {
+				return nil, err
+			}
+			f.apply(q)
+			if warn := f.rangeCaveat(); warn != "" {
+				fmt.Fprintf(os.Stderr, "pt: warning: %s\n", warn)
+			}
+			filters = append(filters, f)
+		}
+	}
+	if len(words) > 0 {
+		q.Set("q", strings.Join(words, " "))
+	}
+	if pkg != "" {
+		q.Set("package", pkg)
+	}
+
+	if o.location != "" {
+		locID, _, err := ap.resolveLocation(ctx, teamID, o.location)
+		if err != nil {
+			return nil, err
+		}
+		q.Set("storage_location_id", locID)
+	}
+
+	return &partQuery{q: q, category: category, filters: filters, tq: tq, pkg: pkg}, nil
 }
 
 // searchFooter summarises what was shown and, crucially, what a bare --param
@@ -429,20 +454,29 @@ func sortItems(items []PartListItem, spec string) error {
 	return nil
 }
 
+// addPartFilterFlags registers the flags that narrow a parts search — the ones
+// that become GET /parts query parameters, as opposed to how rows are shown.
+// Every command that acts on "the parts matching a search" takes them.
+func addPartFilterFlags(f *pflag.FlagSet, o *searchOptions) {
+	f.StringVar(&o.mpn, "mpn", "", "exact MPN match")
+	f.StringVarP(&o.category, "category", "c", "", "category by name, slug or id")
+	f.StringVarP(&o.pkg, "package", "p", "", "package / footprint (exact)")
+	f.StringArrayVar(&o.params, "param", nil,
+		"parameter filter, repeatable: slug=10k | slug=9k..11k | slug='>=10k' | slug=A,B")
+	f.Float64Var(&o.tolerance, "param-tolerance", defaultParamTolerancePct,
+		"percent band applied to a bare --param value (0 for exact)")
+	f.StringSliceVar(&o.stock, "stock", nil, "stock state: in, low, out, untracked")
+	f.StringSliceVar(&o.lifecycle, "lifecycle", nil,
+		"lifecycle: active, nrnd, obsolete, deprecated, nla")
+	f.StringVar(&o.scope, "scope", "", "part scope: global or team")
+	f.StringVarP(&o.location, "location", "l", "", "storage location by label or id (includes descendants)")
+	f.BoolVar(&o.inStock, "in-stock", false, "only parts you hold (same as --stock in)")
+	f.BoolVar(&o.literal, "literal", false, "search the words as text; do not read values, units or packages")
+}
+
 func init() {
 	f := searchCmd.Flags()
-	f.StringVar(&searchFlags.mpn, "mpn", "", "exact MPN match")
-	f.StringVarP(&searchFlags.category, "category", "c", "", "category by name, slug or id")
-	f.StringVarP(&searchFlags.pkg, "package", "p", "", "package / footprint (exact)")
-	f.StringArrayVar(&searchFlags.params, "param", nil,
-		"parameter filter, repeatable: slug=10k | slug=9k..11k | slug='>=10k' | slug=A,B")
-	f.Float64Var(&searchFlags.tolerance, "param-tolerance", defaultParamTolerancePct,
-		"percent band applied to a bare --param value (0 for exact)")
-	f.StringSliceVar(&searchFlags.stock, "stock", nil, "stock state: in, low, out, untracked")
-	f.StringSliceVar(&searchFlags.lifecycle, "lifecycle", nil,
-		"lifecycle: active, nrnd, obsolete, deprecated, nla")
-	f.StringVar(&searchFlags.scope, "scope", "", "part scope: global or team")
-	f.StringVarP(&searchFlags.location, "location", "l", "", "storage location by label or id (includes descendants)")
+	addPartFilterFlags(f, &searchFlags)
 	f.StringSliceVar(&searchFlags.fields, "fields", nil,
 		"columns to show, in order (default "+strings.Join(defaultPartFields, ",")+")")
 	f.StringSliceVar(&searchFlags.showParams, "params", nil,
@@ -452,8 +486,6 @@ func init() {
 	f.BoolVar(&searchFlags.all, "all", false, "fetch every matching page")
 	f.StringVar(&searchFlags.sortBy, "sort", "", "sort fetched rows by a field, e.g. stock:desc")
 	f.BoolVar(&searchFlags.wide, "wide", false, "do not truncate the description column")
-	f.BoolVar(&searchFlags.inStock, "in-stock", false, "only parts you hold (same as --stock in)")
-	f.BoolVar(&searchFlags.literal, "literal", false, "search the words as text; do not read values, units or packages")
 
 	// `--params` with no value means "every parameter in the result set".
 	f.Lookup("params").NoOptDefVal = " "

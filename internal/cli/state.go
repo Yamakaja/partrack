@@ -52,6 +52,7 @@ const (
 	kindBuild    = "build"
 	kindCheckout = "checkout"
 	kindLocation = "location"
+	kindList     = "list"
 
 	// kindMixed marks a result set whose rows are of different kinds
 	// (`pt find`); each Ref then carries its own kind.
@@ -60,6 +61,7 @@ const (
 	// Row kinds: what a result row is when it is not the object @N shows.
 	rowBOMLine  = "bom_line"
 	rowCartItem = "cart_item"
+	rowListItem = "list_item"
 )
 
 // Ref is the identity subset needed to address an object again later.
