@@ -305,3 +305,48 @@ func TestBOMLineItemOmitsInheritanceUnlessInherited(t *testing.T) {
 		t.Errorf("substitutes = %s, want []", got["substitutes"])
 	}
 }
+
+// The part usage panel renders each section by length, so an unused part must
+// encode every section as [] (never null), and a primary BOM use must carry
+// substitute_rank / primary_part as present-and-null — the panel keys the
+// "Substitute #N for …" role text off them.
+func TestPartUsageSectionsEncodeAsArrays(t *testing.T) {
+	data, err := json.Marshal(PartUsage{
+		BOMUsages: []PartBOMUsage{{Role: "primary"}},
+		Orders:    []PartOrderUsage{}, Builds: []PartBuildUsage{},
+		Checkouts: []PartCheckoutUsage{}, Cart: []PartCartUsage{}, Lists: []PartListUsage{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 7 {
+		t.Errorf("usage has %d keys, want 7: %s", len(got), data)
+	}
+	for _, key := range []string{"orders", "builds", "checkouts", "cart", "lists"} {
+		if string(got[key]) != "[]" {
+			t.Errorf("%q = %s, want []", key, got[key])
+		}
+	}
+	var bom []map[string]json.RawMessage
+	if err := json.Unmarshal(got["bom_usages"], &bom); err != nil || len(bom) != 1 {
+		t.Fatalf("bom_usages = %s", got["bom_usages"])
+	}
+	for _, key := range []string{"substitute_rank", "primary_part"} {
+		if raw, ok := bom[0][key]; !ok || string(raw) != "null" {
+			t.Errorf("%q must be present and null on a primary use, got (%s, present=%v)", key, raw, ok)
+		}
+	}
+	var summary map[string]json.RawMessage
+	if err := json.Unmarshal(got["summary"], &summary); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"bom_usages", "superseded_bom_usages", "orders", "builds", "checkouts", "cart", "lists"} {
+		if _, ok := summary[key]; !ok {
+			t.Errorf("summary is missing %q: %s", key, got["summary"])
+		}
+	}
+}

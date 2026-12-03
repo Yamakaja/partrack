@@ -30,6 +30,14 @@ const OBJECT_REF_EVENTS: Array<[type: string, idKey: string]> = [
   ['revision_changed', 'revision_id'],
 ];
 
+/**
+ * The part page's Usage panel (['part-usage', teamId, partId]) aggregates BOMs,
+ * orders, builds, checkouts, the cart and lists, and an event rarely says which
+ * parts it touched — so any of those events refreshes every part's usage under
+ * this team prefix. Only a mounted panel actually refetches.
+ */
+const PART_USAGE = (teamId: string) => ['part-usage', teamId];
+
 export function initCacheInvalidation(client: QueryClient) {
   qc = client;
 }
@@ -53,6 +61,7 @@ export function activateTeamInvalidation(teamId: string) {
         qc!.invalidateQueries({ queryKey: ['part', partId, teamId] });
         qc!.invalidateQueries({ queryKey: ['part-note', teamId, partId] });
         qc!.invalidateQueries({ queryKey: ['documents', teamId, 'part', partId] });
+        qc!.invalidateQueries({ queryKey: ['part-usage', teamId, partId] });
       }
       qc!.invalidateQueries({ queryKey: ['parts', teamId] });
     }),
@@ -63,6 +72,8 @@ export function activateTeamInvalidation(teamId: string) {
       if (partId) qc!.invalidateQueries({ queryKey: ['part', partId, teamId] });
       qc!.invalidateQueries({ queryKey: ['parts', teamId] });
       qc!.invalidateQueries({ queryKey: ['inventory', teamId] });
+      // Stock moves are how builds consume and checkouts withdraw.
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       if (entryId) {
         qc!.invalidateQueries({ queryKey: ['inventory-entry', teamId, entryId] });
         qc!.invalidateQueries({ queryKey: ['adjustments', teamId, entryId] });
@@ -71,10 +82,12 @@ export function activateTeamInvalidation(teamId: string) {
 
     subscribeSSEType(teamId, 'cart_changed', () => {
       qc!.invalidateQueries({ queryKey: ['cart', teamId] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
     }),
 
     subscribeSSEType(teamId, 'order_changed', (ev) => {
       qc!.invalidateQueries({ queryKey: ['orders', teamId] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       const orderId = ev.data.order_id as string | undefined;
       if (orderId) qc!.invalidateQueries({ queryKey: ['order', orderId] });
     }),
@@ -85,6 +98,7 @@ export function activateTeamInvalidation(teamId: string) {
 
     subscribeSSEType(teamId, 'project_changed', (ev) => {
       qc!.invalidateQueries({ queryKey: ['projects', teamId] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       const projectId = ev.data.project_id as string | undefined;
       if (projectId) {
         qc!.invalidateQueries({ queryKey: ['project', teamId, projectId] });
@@ -98,6 +112,7 @@ export function activateTeamInvalidation(teamId: string) {
       qc!.invalidateQueries({ queryKey: ['builds', teamId] });
       qc!.invalidateQueries({ queryKey: ['dashboard', teamId] });
       qc!.invalidateQueries({ queryKey: ['order-builds'] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       const buildId = ev.data.build_id as string | undefined;
       if (buildId) qc!.invalidateQueries({ queryKey: ['build', buildId] });
     }),
@@ -105,6 +120,8 @@ export function activateTeamInvalidation(teamId: string) {
     subscribeSSEType(teamId, 'revision_changed', (ev) => {
       const projectId = ev.data.project_id as string | undefined;
       const revisionId = ev.data.revision_id as string | undefined;
+      // BOM edits (resolution, substitutes, active revision) move usage rows.
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       if (projectId) {
         qc!.invalidateQueries({ queryKey: ['revisions', teamId, projectId] });
         if (revisionId) {
@@ -115,6 +132,7 @@ export function activateTeamInvalidation(teamId: string) {
 
     subscribeSSEType(teamId, 'checkout_changed', () => {
       qc!.invalidateQueries({ queryKey: ['checkouts', teamId] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
     }),
 
     // Private to the acting user: the server targets delivery at the owner, so
@@ -122,6 +140,7 @@ export function activateTeamInvalidation(teamId: string) {
     // the phone scanning into one).
     subscribeSSEType(teamId, 'collection_changed', (ev) => {
       qc!.invalidateQueries({ queryKey: ['collections', teamId] });
+      qc!.invalidateQueries({ queryKey: PART_USAGE(teamId) });
       const collectionId = ev.data.collection_id as string | undefined;
       if (collectionId) {
         qc!.invalidateQueries({ queryKey: ['collection', teamId, collectionId] });

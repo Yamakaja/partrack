@@ -306,6 +306,136 @@ type PartAllocationList struct {
 	Items []PartAllocation `json:"items"`
 }
 
+// PartUsage is GET /teams/{teamId}/parts/{partId}/usage: everywhere the team
+// uses one part. Every section is always present and encodes as [] when empty.
+// Sections are unpaginated — they are bounded by how often one team touches one
+// part, not by catalog size.
+type PartUsage struct {
+	Summary   PartUsageSummary    `json:"summary"`
+	BOMUsages []PartBOMUsage      `json:"bom_usages"`
+	Orders    []PartOrderUsage    `json:"orders"`
+	Builds    []PartBuildUsage    `json:"builds"`
+	Checkouts []PartCheckoutUsage `json:"checkouts"`
+	Cart      []PartCartUsage     `json:"cart"`
+	Lists     []PartListUsage     `json:"lists"`
+}
+
+// PartUsageSummary counts each section. BOMUsages counts only rows on a
+// project's current revision (superseded = false); SupersededBOMUsages counts
+// the rest, so the two sum to len(bom_usages).
+type PartUsageSummary struct {
+	BOMUsages           int `json:"bom_usages"`
+	SupersededBOMUsages int `json:"superseded_bom_usages"`
+	Orders              int `json:"orders"`
+	Builds              int `json:"builds"`
+	Checkouts           int `json:"checkouts"`
+	Cart                int `json:"cart"`
+	Lists               int `json:"lists"`
+}
+
+// PartUsageRef is a minimal part reference (the primary a substitute stands in
+// for).
+type PartUsageRef struct {
+	ID          string  `json:"id"`
+	Mpn         *string `json:"mpn"`
+	Description *string `json:"description"`
+}
+
+// PartBOMUsage is one BOM line naming the part. Role is "primary" (the line's
+// resolved part) or "substitute"; for a substitute, SubstituteRank is its
+// 1-based position in the line's priority order and PrimaryPart the line's
+// resolved part (null if the line is unresolved). Superseded is true when the
+// project has an active revision and this is not it.
+type PartBOMUsage struct {
+	ProjectID        string        `json:"project_id"`
+	ProjectName      string        `json:"project_name"`
+	ProjectStatus    string        `json:"project_status"`
+	RevisionID       string        `json:"revision_id"`
+	RevisionLabel    string        `json:"revision_label"`
+	IsActiveRevision bool          `json:"is_active_revision"`
+	Superseded       bool          `json:"superseded"`
+	LineItemID       string        `json:"line_item_id"`
+	Designators      string        `json:"designators"`
+	QuantityPerBoard int32         `json:"quantity_per_board"`
+	Ignored          bool          `json:"ignored"`
+	Role             string        `json:"role"`
+	SubstituteRank   *int32        `json:"substitute_rank"`
+	PrimaryPart      *PartUsageRef `json:"primary_part"`
+}
+
+// PartOrderUsage is one order line for any listing of the part, in any order
+// status. PlacedAt is when the distributor order reference was linked, null
+// before the order was placed.
+type PartOrderUsage struct {
+	OrderID          string  `json:"order_id"`
+	Label            string  `json:"label"`
+	Status           string  `json:"status"`
+	DistributorName  string  `json:"distributor_name"`
+	Sku              string  `json:"sku"`
+	PackagingType    string  `json:"packaging_type"`
+	CreatedAt        string  `json:"created_at"`
+	PlacedAt         *string `json:"placed_at"`
+	QuantityOrdered  int32   `json:"quantity_ordered"`
+	QuantityReceived int32   `json:"quantity_received"`
+	UnitPrice        *string `json:"unit_price"`
+}
+
+// PartBuildUsage is one build touching the part: QuantityReserved/Needed come
+// from its allocation (zero when it has none), QuantityConsumed from the stock
+// ledger, and AsSubstitute is set when a substitute selection picked this part
+// for one of the build's lines.
+type PartBuildUsage struct {
+	BuildID           string  `json:"build_id"`
+	Label             string  `json:"label"`
+	Status            string  `json:"status"`
+	ProjectID         string  `json:"project_id"`
+	ProjectName       string  `json:"project_name"`
+	RevisionID        string  `json:"revision_id"`
+	RevisionLabel     string  `json:"revision_label"`
+	Boards            int32   `json:"boards"`
+	AssembledQuantity *int32  `json:"assembled_quantity"`
+	CreatedAt         string  `json:"created_at"`
+	AssembledAt       *string `json:"assembled_at"`
+	QuantityNeeded    int32   `json:"quantity_needed"`
+	QuantityReserved  int32   `json:"quantity_reserved"`
+	QuantityConsumed  int32   `json:"quantity_consumed"`
+	AsSubstitute      bool    `json:"as_substitute"`
+}
+
+// PartCheckoutUsage is one general checkout that withdrew the part.
+type PartCheckoutUsage struct {
+	CheckoutID             string  `json:"checkout_id"`
+	PerformedAt            string  `json:"performed_at"`
+	PerformedByDisplayName string  `json:"performed_by_display_name"`
+	Reason                 *string `json:"reason"`
+	Quantity               int32   `json:"quantity"`
+}
+
+// PartCartUsage is one of the part's lines in the team cart (one per source).
+// The listing fields are null when the line is not pinned to a listing.
+type PartCartUsage struct {
+	CartLineItemID  string  `json:"cart_line_item_id"`
+	Quantity        int32   `json:"quantity"`
+	Source          string  `json:"source"`
+	ListingID       *string `json:"listing_id"`
+	DistributorName *string `json:"distributor_name"`
+	Sku             *string `json:"sku"`
+	PackagingType   *string `json:"packaging_type"`
+}
+
+// PartListUsage is one of the caller's lists containing the part.
+type PartListUsage struct {
+	CollectionID string  `json:"collection_id"`
+	Name         string  `json:"name"`
+	Archived     bool    `json:"archived"`
+	Shared       bool    `json:"shared"`
+	IsOwner      bool    `json:"is_owner"`
+	OwnerName    string  `json:"owner_name"`
+	Quantity     *int32  `json:"quantity"`
+	Checked      bool    `json:"checked"`
+	CheckedAt    *string `json:"checked_at"`
+}
+
 // --- Inventory and storage ---------------------------------------------------
 
 // StockAdjustment is one immutable ledger entry. SourceType is nil for a manual

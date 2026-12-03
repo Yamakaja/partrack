@@ -268,6 +268,9 @@ func registerRoutes(r chi.Router, h *handler.Handler, mw *middleware.Middleware)
 
 					// Part allocations
 					r.Get("/parts/{partId}/allocations", h.GetPartAllocations)
+					// Everywhere this team uses the part (BOMs, orders, builds,
+					// checkouts, cart, the caller's lists) — the part page's Usage panel.
+					r.Get("/parts/{partId}/usage", h.GetPartUsage)
 
 					// Notes (read; write is member+ below)
 					r.Get("/parts/{partId}/note", h.GetPartNote)

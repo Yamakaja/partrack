@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS idx_build_substitute_selections_selected_part_id;
+DROP INDEX IF EXISTS idx_general_checkout_line_items_part_id;

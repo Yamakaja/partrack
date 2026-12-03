@@ -85,6 +85,7 @@ Click any row in the Parts table to open the part detail page. It shows:
 - **Parameters** — technical attributes split into user-specified and distributor-sourced tabs (see [Parameters](#parameters)).
 - **Notes** — a rich-text (WYSIWYG markdown) notes panel, editable by members and above.
 - **Documents** — file attachments (images and other documents).
+- **Usage** — everywhere *your team* uses this part (see [Where a part is used](#where-a-part-is-used)).
 - **Reservations** — active soft-allocations from pending and ordered builds.
 - **History** — the full stock-adjustment ledger (when tracked).
 
@@ -95,6 +96,16 @@ The topbar provides buttons to:
 - **Edit Settings** — update storage location, minimum stock, and reorder quantity.
 - **Adjust Stock** — open the stock adjustment dialog (member and above).
 - Delete part icon — visible to instance admins only; permanently removes the part record.
+
+### Where a part is used
+
+The **Usage** section answers "what depends on this part?" before you mark it obsolete, swap it for another, or take the last reel off the shelf. It only ever shows your current team's data — a global part used by other teams shows none of their projects, orders, or builds. Each tab carries a count, and the page opens on the first tab that has anything in it; if the part is not used anywhere, the section says so instead of showing empty tabs.
+
+- **Projects** — every BOM line that names the part: project, revision (with an *active* pill on the project's active revision), designators, quantity per board, and its role — **Primary** when the line resolves to this part, or **Substitute #N for** another part when it is the line's Nth-priority approved substitute. By default only each project's active revision is listed; tick **Include superseded revisions** to see older revisions too. The tab's count covers active revisions only.
+- **Orders** — every order line for any of the part's listings, newest first and in every status, drafts and cancelled orders included: distributor and SKU, status, the date the order was placed, received versus ordered, and the unit price on the order.
+- **Builds** — every build that reserved the part, picked it as a substitute, or consumed it from stock, with what the build did with it ("5 reserved", "20 consumed", "2 consumed (as substitute)").
+- **Checkouts** — general checkouts that withdrew the part: when, by whom, why, and how many. Click a date to open the Checkouts page.
+- **Cart & lists** — how many are waiting in the team cart (and on which listing), and which lists contain the part — your own, plus lists teammates have shared with the team (marked with the owner's name) — with the quantity and whether it is checked off. Click a list to open it in the list panel. Other members' private lists never appear here.
 
 ---
 

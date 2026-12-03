@@ -38,6 +38,7 @@
   import NotePanel from '$lib/components/notes/NotePanel.svelte';
   import PartFlagControl from '$lib/components/notes/PartFlagControl.svelte';
   import DocumentsPanel from '$lib/components/documents/DocumentsPanel.svelte';
+  import PartUsage from '$lib/components/parts/PartUsage.svelte';
   import { getPartNote, putPartNote } from '$lib/api/notes.js';
   import { hasMinRole } from '$lib/utils/roles.js';
 
@@ -309,6 +310,7 @@
       });
       addToCartOpen = false;
       qc.invalidateQueries({ queryKey: ['cart', teamId] });
+      qc.invalidateQueries({ queryKey: ['part-usage', teamId, partId] });
       pushToast('success', 'Added to cart');
     } catch (err: any) {
       pushToast('error', 'Failed to add to cart', err.message);
@@ -538,6 +540,8 @@
         />
 
         <DocumentsPanel {teamId} ownerKind="part" ownerId={partId} canEdit={canEditNotes} />
+
+        <PartUsage {teamId} {partId} />
 
         {#if tracked && (allocationsQuery.data?.items.length ?? 0) > 0}
           <section class="space-y-2">
