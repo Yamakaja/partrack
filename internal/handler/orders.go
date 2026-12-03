@@ -700,29 +700,21 @@ func (h *Handler) ReceiveOrderItem(w http.ResponseWriter, r *http.Request) {
 
 	qtx := h.Queries.WithTx(tx)
 
-	// Update quantity_received on the line item.
-	updatedLI, err := qtx.ReceiveOrderLineItem(r.Context(), dbgen.ReceiveOrderLineItemParams{
-		ID:               lineItemID,
-		QuantityReceived: body.QuantityReceived,
-	})
+	// Allocate received qty to linked builds (US-B7, US-B8).
+	linkedBuildIDs, err := qtx.GetLinkedBuildIDsForOrder(r.Context(), orderID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-
-	defaultReason := fmt.Sprintf("Received from order %s", orderID.String())
-	adj, err := qtx.CreateOrderStockAdjustment(r.Context(), dbgen.CreateOrderStockAdjustmentParams{
-		InventoryEntryID: invEntry.ID,
-		Delta:            body.QuantityReceived,
-		Reason:           &defaultReason,
-		CreatedBy:        userID,
-		OrderLineItemID:  lineItemID,
-	})
+	receipt, err := receiveOrderLine(r.Context(), qtx, orderID, lineItemID, li.PartID, invEntry.ID, userID,
+		body.QuantityReceived, linkedBuildIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	newQty := adj.NewQuantityOnHand
+	newQty := receipt.NewQuantityOnHand
+	allocationBreakdown := receipt.AllocationBreakdown
+	buildIDsToCheckReady := receipt.allocatedBuilds
 
 	// Check if order is now fully or partially received and transition status.
 	receiptStatus, err := qtx.GetOrderReceiptStatus(r.Context(), orderID)
@@ -744,67 +736,6 @@ func (h *Handler) ReceiveOrderItem(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
-	}
-
-	// Allocate received qty to linked builds (US-B7, US-B8).
-	linkedBuildIDs, err := qtx.GetLinkedBuildIDsForOrder(r.Context(), orderID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-
-	type allocationBreakdownItem struct {
-		BuildID   string `json:"build_id"`
-		Allocated int32  `json:"allocated"`
-	}
-	var allocationBreakdown []allocationBreakdownItem
-	var buildIDsToCheckReady []pgtype.UUID
-
-	// Fetch all allocations for (order, part) once, then distribute in order.
-	allocs, err := qtx.GetLinkedBuildAllocationsForOrderPart(r.Context(), dbgen.GetLinkedBuildAllocationsForOrderPartParams{
-		OrderID: orderID,
-		PartID:  li.PartID,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-		return
-	}
-	// Index allocs by build_id for O(1) lookup.
-	allocByBuild := make(map[string]dbgen.GetLinkedBuildAllocationsForOrderPartRow, len(allocs))
-	for _, a := range allocs {
-		allocByBuild[a.BuildID.String()] = a
-	}
-
-	remaining := body.QuantityReceived
-	for _, bid := range linkedBuildIDs {
-		if remaining <= 0 {
-			break
-		}
-		a, ok := allocByBuild[bid.String()]
-		if !ok {
-			continue
-		}
-		stillNeeded := a.QuantityNeeded - a.QuantityReserved - a.QuantityReceived
-		if stillNeeded <= 0 {
-			continue
-		}
-		allocate := min(remaining, stillNeeded)
-		if allocate > 0 {
-			if err := qtx.IncrementBuildPartAllocationReceived(r.Context(), dbgen.IncrementBuildPartAllocationReceivedParams{
-				BuildID:          bid,
-				PartID:           li.PartID,
-				QuantityReceived: allocate,
-			}); err != nil {
-				writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
-				return
-			}
-			remaining -= allocate
-			allocationBreakdown = append(allocationBreakdown, allocationBreakdownItem{
-				BuildID:   bid.String(),
-				Allocated: allocate,
-			})
-			buildIDsToCheckReady = append(buildIDsToCheckReady, bid)
-		}
 	}
 
 	// Check readiness for builds that received allocation.
@@ -864,13 +795,10 @@ func (h *Handler) ReceiveOrderItem(w http.ResponseWriter, r *http.Request) {
 		h.publishEvent(r, "build_changed", teamID.String(), map[string]string{"build_id": bid.String()})
 	}
 
-	if allocationBreakdown == nil {
-		allocationBreakdown = []allocationBreakdownItem{}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"line_item_id":         updatedLI.ID.String(),
-		"quantity_ordered":     updatedLI.QuantityOrdered,
-		"quantity_received":    updatedLI.QuantityReceived,
+		"line_item_id":         receipt.LineItemID,
+		"quantity_ordered":     receipt.QuantityOrdered,
+		"quantity_received":    receipt.QuantityReceived,
 		"order_status":         string(newOrderStatus),
 		"new_quantity_on_hand": newQty,
 		"allocation_breakdown": allocationBreakdown,
