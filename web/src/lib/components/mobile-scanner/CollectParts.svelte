@@ -3,7 +3,7 @@
   import ScannerCamera from './ScannerCamera.svelte';
   import {
     listScanCollections, createScanCollection, patchScanCollection, collectScan,
-    listScanCollectionItems, pickScan, setScanCollectionChecked,
+    listScanCollectionItems, pickScan, setScanCollectionChecked, markScanCollectionOpened,
     startBulkSession, addBulkScanItem, closeBulkSession,
     ScanExpiredError, ScanRequestError,
     type ScanCollection, type CollectPart, type CollectTally, type ScanCollectionItem,
@@ -65,6 +65,9 @@
   let screen = $state<'picker' | 'detail' | 'scanning' | 'picking'>('picker');
   let lists = $state<ScanCollection[]>([]);
   let loadingLists = $state(true);
+  // Picker name search; the order itself is the server's (pinned, then your
+  // recent use, then updated).
+  let listQuery = $state('');
   let selected = $state<Selected | null>(null);
   let detailItems = $state<ScanCollectionItem[]>([]);
   let detailLoading = $state(false);
@@ -368,6 +371,7 @@
   // needs them loaded to have a target at all.
   async function pick(l: ScanCollection, thenPick = false) {
     selected = selectedFrom(l);
+    markScanCollectionOpened(l.id).catch(() => {});
     tally = { item_count: l.item_count, total_quantity: l.total_quantity, unquantified_count: 0 };
     card = null;
     unknownCount = 0;
@@ -390,6 +394,8 @@
   // Start the scan loop (from the detail button or a desktop push).
   function startCollect(l: ScanCollection) {
     selected = selectedFrom(l);
+    // Opening a list on the phone counts as using it (per-user order).
+    markScanCollectionOpened(l.id).catch(() => {});
     tally = { item_count: l.item_count, total_quantity: l.total_quantity, unquantified_count: 0 };
     card = null;
     unknownCount = 0;
@@ -591,7 +597,7 @@
           >
             <div class="min-w-0">
               <p class="font-medium truncate">
-                {l.name}{#if l.shared && l.is_owner}<span class="ml-1.5 text-[11px] font-normal text-sky-400">shared</span>{/if}
+                {#if l.pinned}<span class="mr-1 text-yellow-400" aria-label="Pinned">★</span>{/if}{l.name}{#if l.shared && l.is_owner}<span class="ml-1.5 text-[11px] font-normal text-sky-400">shared</span>{/if}
               </p>
               <p class="text-xs text-zinc-400">
                 {#if !l.is_owner}{l.owner_name} · {/if}{l.item_count} part{l.item_count === 1 ? '' : 's'}{l.total_quantity > 0 ? ` · ${l.total_quantity.toLocaleString()} pcs` : ''}{l.checked_count > 0 ? ` · ${l.checked_count} ticked` : ''}
@@ -602,13 +608,35 @@
             </svg>
           </button>
         {/snippet}
-        {@const mine = lists.filter((l) => l.is_owner)}
-        {@const team = lists.filter((l) => !l.is_owner)}
+        {@const q = listQuery.trim().toLowerCase()}
+        {@const shown = q
+          ? lists.filter((l) => l.name.toLowerCase().includes(q) || (!l.is_owner && l.owner_name.toLowerCase().includes(q)))
+          : lists}
+        {@const pinned = shown.filter((l) => l.pinned)}
+        {@const mine = shown.filter((l) => !l.pinned && l.is_owner)}
+        {@const team = shown.filter((l) => !l.pinned && !l.is_owner)}
+        {#if lists.length > 5}
+          <input
+            bind:value={listQuery}
+            type="search"
+            placeholder="Find a list…"
+            aria-label="Find a list"
+            class="w-full rounded-xl bg-zinc-900 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+        {/if}
         {#if lists.length === 0}
           <p class="text-sm text-zinc-500 text-center py-6">No lists yet — create one below.</p>
+        {:else if shown.length === 0}
+          <p class="text-sm text-zinc-500 text-center py-6">No lists match.</p>
         {/if}
-        {#if team.length > 0}
-          <p class="px-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">My lists</p>
+        {#if pinned.length > 0}
+          <p class="px-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Pinned</p>
+          {#each pinned as l (l.id)}
+            {@render listButton(l)}
+          {/each}
+        {/if}
+        {#if mine.length > 0 && (team.length > 0 || pinned.length > 0)}
+          <p class="px-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">My lists</p>
         {/if}
         {#each mine as l (l.id)}
           {@render listButton(l)}

@@ -385,6 +385,23 @@ event, so phone list views refresh too.
 Every list representation carries `shared`, `owner_id`, `owner_name`, `is_owner`
 (the acting user owns it) and `can_manage` (may use the owner verbs).
 
+**Per-user organisation.** List summaries and the detail also carry the *acting user's
+own* state — `pinned` (their star), `last_opened_at` (null = never) and `opened_by_me`
+(`last_opened_at != null`). It is stored per (user, list) and never reflects anyone
+else's pins or use. Listings come back in that user's order: **pinned first, then by
+their `last_opened_at` (most recent first, never-opened last), then `updated_at`**.
+`last_opened_at` is written when the user opens a list (`POST …/opened` from the panel
+switcher, a list link or Manage lists; `POST /scan/collections/{id}/opened` from the
+phone), when they create one, and — throttled to once a minute — on every item or tick
+write they make (adds, edits, ticks, Collect and Pick scans). Pin/unpin publishes
+`collection_changed` to the acting user only (their other tabs and phone re-sort);
+opening publishes nothing. State on a list the user can no longer see (unshared,
+archived) is filtered out with the list; deleting the list removes it.
+
+A list's shareable app URL is `/teams/{teamId}/lists/{collectionId}` (web route, not
+API): it resolves through `GET /collections/{collectionId}`, so it opens only for users
+who can see the list (otherwise 404, or 403 outside the team).
+
 Rows carry a `checked_at` timestamp (NULL = unchecked) — a **persisted, cross-device
 selection**, not a transient client one, because the phone's Pick mode writes it from
 another device. The desktop panel renders it as row checkboxes and scopes its sink verbs
@@ -395,11 +412,13 @@ deleted); re-ticking a checked row keeps both the original time and author.
 
 | Method | Path | Role | Description |
 |--------|------|------|-------------|
-| GET | `/collections` | member | Own lists plus teammates' shared lists, recently-used first → `{collections: [{id, name, archived, shared, owner_id, owner_name, is_owner, can_manage, collect_capture_qty, created_at, updated_at, item_count, total_quantity, unquantified_count, checked_count}]}`. Query: `archived=true` includes archived. Clients split "My lists" / "Shared with team" on `is_owner`. |
-| POST | `/collections` | member | `{name?, shared?}` → 201. Blank name is auto-named ("Untitled list — Jul 17"). `shared` (default `false`) creates the list already shared with the team (the `collection_changed` event then goes team-wide). |
-| GET | `/collections/{collectionId}` | member | List + items in insertion order → `{id, name, archived, shared, owner_id, owner_name, is_owner, can_manage, collect_capture_qty, created_at, updated_at, items: [{id, part_id, quantity, note, checked_at, checked_by, checked_by_name, mpn, manufacturer, description, lifecycle_status, image_url, available_qty}]}`. `available_qty` = on-hand − soft reservations (null when the part isn't tracked); drives the row's stock dot. |
+| GET | `/collections` | member | Own lists plus teammates' shared lists, in the caller's order (pinned → their last use → `updated_at`) → `{collections: [{id, name, archived, shared, owner_id, owner_name, is_owner, can_manage, collect_capture_qty, created_at, updated_at, item_count, total_quantity, unquantified_count, checked_count, pinned, last_opened_at, opened_by_me}]}`. Query: `archived=true` includes archived. Clients split "My lists" / "Shared with team" on `is_owner` and fold never-opened shared lists (`opened_by_me: false`); name search is client-side (the listing is unpaged). |
+| POST | `/collections` | member | `{name?, shared?}` → 201. Blank name is auto-named ("Untitled list — Jul 17"). `shared` (default `false`) creates the list already shared with the team (the `collection_changed` event then goes team-wide). Creating counts as opening it (`last_opened_at` set for the creator). |
+| GET | `/collections/{collectionId}` | member | List + items in insertion order → `{id, name, archived, shared, owner_id, owner_name, is_owner, can_manage, collect_capture_qty, created_at, updated_at, pinned, last_opened_at, opened_by_me, items: [{id, part_id, quantity, note, checked_at, checked_by, checked_by_name, mpn, manufacturer, description, lifecycle_status, image_url, available_qty}]}`. `available_qty` = on-hand − soft reservations (null when the part isn't tracked); drives the row's stock dot. |
 | PATCH | `/collections/{collectionId}` | member | `{name?, archived?, shared?, collect_capture_qty?}` → updated list. `name` / `archived` / `shared` are owner verbs (403 `FORBIDDEN` for a teammate on a shared list); `collect_capture_qty` alone is open to anyone who can see the list. **An archived list is always private:** `archived: true` also sets `shared = false` in the same write (the `collection_changed` event still goes team-wide, so teammates drop it live), un-archiving leaves it private, and `shared: true` on a list that is (or stays) archived is `409 COLLECTION_ARCHIVED` — `{archived: false, shared: true}` restores and shares in one call. |
 | DELETE | `/collections/{collectionId}` | member | Hard delete; 204 (archive via PATCH is the soft path). Owner verb (403 for teammates). |
+| PUT / DELETE | `/collections/{collectionId}/pin` | member | Pin / unpin the list **for the caller** (any list they can see, own or shared) → `{id, pinned}`. Idempotent; re-pinning keeps the original pin time. 404 for a list the caller can't see. Publishes `collection_changed` to the caller only. |
+| POST | `/collections/{collectionId}/opened` | member | Record that the caller opened the list (panel switcher, list link, Manage lists) → `{id, last_opened_at}`. Not throttled; no event. 404 for a list the caller can't see. |
 | POST | `/collections/{collectionId}/items` | member | `{part_id, quantity?, note?}` → 201. Upsert-merge: an incoming quantity **sums** onto the row (NULL counts as 0); a bare add leaves the stored quantity untouched. Quantity must be > 0 when present (NULL = "no quantity recorded"). |
 | POST | `/collections/{collectionId}/items/bulk` | member | `{items: [{part_id, quantity?, note?}]}` → `{added}`. Same merge rule, one tx + one event. Used by the panel's "Add from …" source verbs (cart, build, order, revision, storage location, low stock, other list). |
 | POST | `/collections/{collectionId}/items/from-search` | member | Adds every part matching the current parts-search filters — same query params as `GET /parts` (`q`, `mpn`, `category_id`, `package`, `lifecycle_status`, `scope`, `stock_status`, `storage_location_id`, `storage_cells`, `param_*`) — as bare membership (no quantity), across all pages, one tx + one event → `{added, matched}`. Idempotent (upsert). Returns 400 `TOO_MANY_PARTS` above 2000 matches. Powers the list panel's "From the parts search" source verb (the parts view publishes its current search for the panel to consume). |
@@ -466,7 +485,8 @@ Phone endpoints take the scan token as an `Authorization: Bearer scan_...` heade
 | POST | `/scan/parts/import-multi` | Import part from multiple distributor listings (≥1). Body: `{listings:[{distributor_id,sku}], audit_log_id?}`. `audit_log_id` resolves the originating `part_not_found` activity-log row (all listings deduplicate to one part). Returns `{part_id, failed:[{distributor_id,sku,reason}]}`. All listings with the same MPN+manufacturer deduplicate to one part. Member+ only. |
 | GET | `/scan/distributor-search` | Search a configured distributor. Query: `distributor_id`, `q`, `limit?`. Returns `{items:[{mpn,manufacturer,description,category,primary_sku,package,unit_price,stock_available}], total, exact_match_indices}`. |
 | POST | `/scan/focus` | Send-to-desktop navigation. Body: `{entity_type: part|order|storage|build|bulk_scan_session, entity_id}`. Returns 204. Returns 409 if no desktop subscriber is connected. |
-| GET | `/scan/collections` | Token user's active lists plus the team's shared lists (Collect/Pick/Filter picker). Returns `{collections:[{id, name, collect_capture_qty, item_count, total_quantity, checked_count, updated_at, shared, is_owner, owner_name}]}`. Member+ only. |
+| GET | `/scan/collections` | Token user's active lists plus the team's shared lists (Collect/Pick/Filter picker). Returns `{collections:[{id, name, collect_capture_qty, item_count, total_quantity, checked_count, updated_at, shared, is_owner, owner_name, pinned, last_opened_at, opened_by_me}]}` in the token user's order (pinned → their last use → `updated_at`, as on the desktop). Member+ only. |
+| POST | `/scan/collections/{collectionId}/opened` | The phone opened a list (picker tap or a desktop push) — records the token user's `last_opened_at` → `{id, last_opened_at}`. 404 for a list they can't see. Member+ only. |
 | POST | `/scan/collections` | Create a (private) list from the phone. Body: `{name?}` (blank auto-names) → `{id, name, collect_capture_qty, shared, is_owner}`. Member+ only. |
 | PATCH | `/scan/collections/{collectionId}` | Persist the quantity-capture toggle (own or shared list). Body: `{collect_capture_qty}`. Member+ only. |
 | POST | `/scan/collect` | One Collect scan. Body: `{collection_id, barcode?}` or (after a quantity prompt) `{collection_id, part_id, quantity?}` — `quantity` absent = bare membership. **Resolve-only**: reuses the lookup chain but never creates inventory entries. Returns discriminated union on `status`: `added` (part, quantity_added, item_quantity, tally), `quantity_required` (capture on, barcode carried no qty; nothing written), `unknown` (`reason: unparsed\|not_in_catalog`, parsed fields). Publishes `collection_changed` (owner-only, or team-wide on a shared list) + owner-targeted `scanner_activity`. Member+ only. |

@@ -12,31 +12,44 @@ RETURNING *;
 
 -- Every list the user can see in the team: their own (private or shared) plus
 -- teammates' shared lists. The client splits "My lists" from "Shared with
--- team" on user_id.
+-- team" on user_id. The acting user's own pin / last-use state rides along
+-- (LEFT JOIN on *their* row only — never another user's), and orders the
+-- result: pinned first, then most recently used by this user, then most
+-- recently changed by anyone. A state row for a list the user can no longer
+-- see is filtered out with the list by the visibility predicate.
 -- name: ListPartCollections :many
 SELECT pc.id, pc.user_id, pc.name, pc.archived, pc.shared, pc.collect_capture_qty,
        pc.created_at, pc.updated_at,
        u.display_name                                            AS owner_name,
+       (s.pinned_at IS NOT NULL)::bool                           AS pinned,
+       s.last_opened_at,
        COUNT(pci.id)::int                                        AS item_count,
        COALESCE(SUM(pci.quantity), 0)::bigint                    AS total_quantity,
        COUNT(pci.id) FILTER (WHERE pci.quantity IS NULL)::int    AS unquantified_count,
        COUNT(pci.id) FILTER (WHERE pci.checked_at IS NOT NULL)::int AS checked_count
 FROM part_collections pc
 JOIN users u ON u.id = pc.user_id
+LEFT JOIN part_collection_user_state s
+       ON s.collection_id = pc.id AND s.user_id = sqlc.arg('user_id')
 LEFT JOIN part_collection_items pci ON pci.collection_id = pc.id
 WHERE pc.team_id = sqlc.arg('team_id')
   AND (pc.user_id = sqlc.arg('user_id') OR pc.shared)
   AND (sqlc.arg('include_archived')::bool OR pc.archived = FALSE)
-GROUP BY pc.id, u.display_name
-ORDER BY pc.updated_at DESC;
+GROUP BY pc.id, u.display_name, s.pinned_at, s.last_opened_at
+ORDER BY (s.pinned_at IS NOT NULL) DESC, s.last_opened_at DESC NULLS LAST, pc.updated_at DESC, pc.id;
 
 -- Load one list iff the user may see it: their own, or a shared one in the team.
+-- Carries the acting user's own pin / last-use state, like the listing.
 -- name: GetPartCollection :one
 SELECT pc.id, pc.user_id, pc.team_id, pc.name, pc.archived, pc.shared,
        pc.collect_capture_qty, pc.created_at, pc.updated_at,
-       u.display_name AS owner_name
+       u.display_name AS owner_name,
+       (s.pinned_at IS NOT NULL)::bool AS pinned,
+       s.last_opened_at
 FROM part_collections pc
 JOIN users u ON u.id = pc.user_id
+LEFT JOIN part_collection_user_state s
+       ON s.collection_id = pc.id AND s.user_id = sqlc.arg('user_id')
 WHERE pc.id = sqlc.arg('id')
   AND pc.team_id = sqlc.arg('team_id')
   AND (pc.user_id = sqlc.arg('user_id') OR pc.shared);
@@ -76,8 +89,44 @@ WHERE id = sqlc.arg('id')
   AND team_id = sqlc.arg('team_id')
   AND (user_id = sqlc.arg('actor_id') OR (shared AND sqlc.arg('as_admin')::bool));
 
+-- Every item / tick write ends here: bump the list's updated_at (for
+-- everyone) and record that the acting user worked the list (for them only).
+-- The use stamp is throttled to one write a minute per user and list, so a
+-- scanning session does not rewrite the row on every bag; explicit opens
+-- (MarkPartCollectionOpened) are not throttled.
 -- name: TouchPartCollection :exec
-UPDATE part_collections SET updated_at = now() WHERE id = $1;
+WITH touched AS (
+    UPDATE part_collections SET updated_at = now()
+    WHERE part_collections.id = sqlc.arg('id')
+    RETURNING part_collections.id
+)
+INSERT INTO part_collection_user_state (user_id, collection_id, last_opened_at)
+SELECT sqlc.arg('actor_id')::uuid, touched.id, now() FROM touched
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET last_opened_at = now()
+WHERE part_collection_user_state.last_opened_at IS NULL
+   OR part_collection_user_state.last_opened_at < now() - interval '1 minute';
+
+-- The user activated the list: switched to it in the panel, followed a link
+-- to it, opened it on the phone, or created it. Per-user; the caller has
+-- already checked the list is visible to them.
+-- name: MarkPartCollectionOpened :one
+INSERT INTO part_collection_user_state (user_id, collection_id, last_opened_at)
+VALUES (sqlc.arg('user_id'), sqlc.arg('collection_id'), now())
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET last_opened_at = now()
+RETURNING last_opened_at;
+
+-- Pin ("star") or unpin a list for one user. Re-pinning keeps the original
+-- pin time. The caller has already checked the list is visible to them.
+-- name: SetPartCollectionPinned :exec
+INSERT INTO part_collection_user_state (user_id, collection_id, pinned_at)
+VALUES (sqlc.arg('user_id'), sqlc.arg('collection_id'),
+        CASE WHEN sqlc.arg('pinned')::bool THEN now() END)
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET pinned_at = CASE WHEN sqlc.arg('pinned')::bool
+                     THEN COALESCE(part_collection_user_state.pinned_at, now())
+                     ELSE NULL END;
 
 -- Add = upsert with the collection merge rule: an incoming quantity sums onto
 -- the existing one (NULL existing counts as 0); a bare add (NULL quantity)

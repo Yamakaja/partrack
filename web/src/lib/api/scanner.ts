@@ -454,6 +454,10 @@ export interface ScanCollection {
   shared: boolean;
   is_owner: boolean;
   owner_name: string;
+  /** The phone user's own pin (per user); pinned lists come first. */
+  pinned: boolean;
+  last_opened_at: string | null;
+  opened_by_me: boolean;
 }
 
 export interface CollectTally {
@@ -495,6 +499,11 @@ export function listScanCollections(): Promise<{ collections: ScanCollection[] }
 
 export function createScanCollection(name = ''): Promise<{ id: string; name: string; collect_capture_qty: boolean | null }> {
   return scanRequest('POST', '/api/v1/scan/collections', { name });
+}
+
+/** The phone opened a list — feeds the per-user "recently used" order. */
+export function markScanCollectionOpened(collectionId: string): Promise<void> {
+  return scanRequest('POST', `/api/v1/scan/collections/${collectionId}/opened`);
 }
 
 export function patchScanCollection(collectionId: string, collectCaptureQty: boolean): Promise<void> {

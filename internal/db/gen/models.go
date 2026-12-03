@@ -830,6 +830,13 @@ type PartCollectionItem struct {
 	CheckedBy    pgtype.UUID        `json:"checked_by"`
 }
 
+type PartCollectionUserState struct {
+	UserID       pgtype.UUID        `json:"user_id"`
+	CollectionID pgtype.UUID        `json:"collection_id"`
+	LastOpenedAt pgtype.Timestamptz `json:"last_opened_at"`
+	PinnedAt     pgtype.Timestamptz `json:"pinned_at"`
+}
+
 type PartNote struct {
 	TeamID    pgtype.UUID        `json:"team_id"`
 	PartID    pgtype.UUID        `json:"part_id"`

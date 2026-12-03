@@ -151,7 +151,8 @@ func (h *Handler) publishCollectActivity(r *http.Request, sess *dbgen.ScanSessio
 
 // ListScanCollections handles GET /api/v1/scan/collections — the phone's list
 // picker: the token user's active lists in the session's team, plus the
-// team's shared lists (`is_owner` false, with `owner_name`).
+// team's shared lists (`is_owner` false, with `owner_name`). Same per-user
+// order as the desktop: pinned, then recently used by this user, then updated.
 func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 	sess, err := h.scanSessionFromScanToken(r)
 	if err != nil {
@@ -177,16 +178,19 @@ func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type item struct {
-		ID                string `json:"id"`
-		Name              string `json:"name"`
-		CollectCaptureQty *bool  `json:"collect_capture_qty"`
-		ItemCount         int32  `json:"item_count"`
-		TotalQuantity     int64  `json:"total_quantity"`
-		CheckedCount      int32  `json:"checked_count"`
-		UpdatedAt         string `json:"updated_at"`
-		Shared            bool   `json:"shared"`
-		IsOwner           bool   `json:"is_owner"`
-		OwnerName         string `json:"owner_name"`
+		ID                string  `json:"id"`
+		Name              string  `json:"name"`
+		CollectCaptureQty *bool   `json:"collect_capture_qty"`
+		ItemCount         int32   `json:"item_count"`
+		TotalQuantity     int64   `json:"total_quantity"`
+		CheckedCount      int32   `json:"checked_count"`
+		UpdatedAt         string  `json:"updated_at"`
+		Shared            bool    `json:"shared"`
+		IsOwner           bool    `json:"is_owner"`
+		OwnerName         string  `json:"owner_name"`
+		Pinned            bool    `json:"pinned"`
+		LastOpenedAt      *string `json:"last_opened_at"`
+		OpenedByMe        bool    `json:"opened_by_me"`
 	}
 	resp := make([]item, 0, len(rows))
 	for _, c := range rows {
@@ -201,6 +205,9 @@ func (h *Handler) ListScanCollections(w http.ResponseWriter, r *http.Request) {
 			Shared:            c.Shared,
 			IsOwner:           c.UserID == actor.ID,
 			OwnerName:         c.OwnerName,
+			Pinned:            c.Pinned,
+			LastOpenedAt:      timestamptzString(c.LastOpenedAt),
+			OpenedByMe:        c.LastOpenedAt.Valid,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"collections": resp})
@@ -243,11 +250,44 @@ func (h *Handler) CreateScanCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
+	if _, err := h.Queries.MarkPartCollectionOpened(r.Context(), dbgen.MarkPartCollectionOpenedParams{
+		UserID: userID, CollectionID: c.ID,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
 	h.publishCollectionChanged(r, sess.TeamID, c.ID, false)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id": c.ID.String(), "name": c.Name, "collect_capture_qty": c.CollectCaptureQty,
 		"shared": false, "is_owner": true,
 	})
+}
+
+// MarkScanCollectionOpened handles POST /api/v1/scan/collections/{collectionId}/opened —
+// the phone opened a list (tapped it in the picker, or took a desktop push).
+// Same per-user last-use stamp as the desktop's POST .../opened.
+func (h *Handler) MarkScanCollectionOpened(w http.ResponseWriter, r *http.Request) {
+	sess, err := h.scanSessionFromScanToken(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	if sess == nil {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if !h.requireScanMember(w, r, sess) {
+		return
+	}
+	actor, ok := collectionActorFromRequest(w, r)
+	if !ok {
+		return
+	}
+	c, ok := h.loadVisibleCollection(w, r, chi.URLParam(r, "collectionId"), actor, sess.TeamID)
+	if !ok {
+		return
+	}
+	h.markCollectionOpened(w, r, actor.ID, c.ID)
 }
 
 // UpdateScanCollection handles PATCH /api/v1/scan/collections/{collectionId} —
@@ -491,7 +531,7 @@ func (h *Handler) CollectScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}

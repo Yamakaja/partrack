@@ -18,7 +18,21 @@ export interface CollectionSharing {
   can_manage: boolean;
 }
 
-export interface PartCollectionSummary extends CollectionSharing {
+/**
+ * The acting user's own organisation state for a list — per user, never
+ * another's. Lists come back ordered by it: pinned first, then by your last
+ * use, then by updated_at.
+ */
+export interface CollectionUserState {
+  /** You starred the list (it sorts into the "Pinned" group). */
+  pinned: boolean;
+  /** When you last opened or worked the list; null = never. */
+  last_opened_at: string | null;
+  /** last_opened_at !== null — false collapses a teammate's list you never looked at. */
+  opened_by_me: boolean;
+}
+
+export interface PartCollectionSummary extends CollectionSharing, CollectionUserState {
   id: string;
   name: string;
   archived: boolean;
@@ -53,7 +67,7 @@ export interface CollectionItem {
   checked_by_name: string | null;
 }
 
-export interface CollectionDetail extends CollectionSharing {
+export interface CollectionDetail extends CollectionSharing, CollectionUserState {
   id: string;
   name: string;
   archived: boolean;
@@ -167,4 +181,23 @@ export function addSearchResultsToCollection(teamId: string, collectionId: strin
     'POST',
     `/api/v1/teams/${teamId}/collections/${collectionId}/items/from-search${query ? `?${query}` : ''}`,
   );
+}
+
+/** Pin (star) or unpin a list for yourself; any list you can see. */
+export function setCollectionPinned(teamId: string, collectionId: string, pinned: boolean) {
+  return request<{ id: string; pinned: boolean }>(
+    pinned ? 'PUT' : 'DELETE', `/api/v1/teams/${teamId}/collections/${collectionId}/pin`,
+  );
+}
+
+/** Record that you opened the list (panel switch, link, Manage lists). */
+export function markCollectionOpened(teamId: string, collectionId: string) {
+  return request<{ id: string; last_opened_at: string }>(
+    'POST', `/api/v1/teams/${teamId}/collections/${collectionId}/opened`,
+  );
+}
+
+/** The list's stable, shareable app URL — opens it in the floating panel. */
+export function collectionLink(teamId: string, collectionId: string): string {
+  return `${window.location.origin}/teams/${teamId}/lists/${collectionId}`;
 }

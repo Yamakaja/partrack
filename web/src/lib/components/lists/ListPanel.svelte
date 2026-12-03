@@ -5,6 +5,7 @@
     ChevronDown, ChevronUp, ClipboardList, Ellipsis, Pencil, Plus, ShoppingCart,
     ArrowDownToLine, PackageMinus, ScanBarcode, Copy, Eraser, Download, MapPin,
     Hammer, Package, FileText, Box, TrendingDown, Layers, Cpu, Search, ListChecks, Users,
+    Star, Link as LinkIcon, ChevronRight,
   } from 'lucide-svelte';
   import { request } from '$lib/api/client.js';
   import { scanSessionStore } from '$lib/stores/scanSession.svelte.js';
@@ -36,6 +37,8 @@
   import ListCheckoutDialog from './ListCheckoutDialog.svelte';
   import PickerDialog, { type PickerRow } from './PickerDialog.svelte';
   import AssignStorageDialog from './AssignStorageDialog.svelte';
+  import CopyListLinkDialog, { copyListLink, type LinkableList } from './CopyListLinkDialog.svelte';
+  import { filterLists, groupLists, activateList, togglePinned } from './listOrg.js';
 
   // The floating list panel: the working surface for part collections. Mounted
   // at the app-shell level so it survives navigation; collapses to the corner
@@ -66,10 +69,19 @@
   const collections = $derived(collectionsQuery.data?.collections ?? []);
   const activeSummary = $derived(collections.find((c) => c.id === activeId));
   const otherLists = $derived(collections.filter((c) => c.id !== activeId));
-  // The switcher separates your own lists from teammates' shared ones.
-  // (Finding/organizing lists beyond that is deliberately not solved here.)
-  const myLists = $derived(collections.filter((c) => c.is_owner));
-  const teamLists = $derived(collections.filter((c) => !c.is_owner));
+  // The switcher: a name search over every list, then the per-user groups in
+  // the server's order (pinned → your recent use → updated). Teammates' shared
+  // lists you have never opened fold under "Other shared lists" — expanded
+  // while searching, so a search never hides a match.
+  let switcherQuery = $state('');
+  let showOtherShared = $state(false);
+  let switcherSearchEl = $state<HTMLInputElement | null>(null);
+  const searching = $derived(switcherQuery.trim() !== '');
+  const switcherGroups = $derived(groupLists(filterLists(collections, switcherQuery)));
+  const switcherGroupCount = $derived(
+    [switcherGroups.pinned, switcherGroups.mine, switcherGroups.shared, switcherGroups.otherShared]
+      .filter((g) => g.length > 0).length,
+  );
 
   // Reconcile the persisted active list against reality (deleted/archived
   // elsewhere): fall back to the most recently used list, or none.
@@ -98,6 +110,8 @@
   const isMine = $derived(detail?.is_owner ?? activeSummary?.is_owner ?? true);
   const ownerName = $derived(detail?.owner_name ?? activeSummary?.owner_name ?? 'the owner');
   const myId = $derived(authStore.user?.id ?? null);
+  // Your own star on the active list (per user — teammates have their own).
+  const isPinned = $derived(detail?.pinned ?? activeSummary?.pinned ?? false);
 
   // ── Selection ────────────────────────────────────────────────────────────
   // The checkbox state is persisted server-side (checked_at), not held here,
@@ -287,6 +301,22 @@
     } catch (err) {
       toastError(err);
     }
+  }
+
+  // ── Organisation: pin, link ──────────────────────────────────────────────
+  let linkPromptOpen = $state(false);
+  let linkPromptList = $state<LinkableList | null>(null);
+
+  function copyActiveLink() {
+    menuOpen = false;
+    const src = detail ?? activeSummary;
+    if (!activeId || !src) return;
+    copyListLink(teamId, src, (l) => { linkPromptList = l; linkPromptOpen = true; });
+  }
+
+  function pickList(id: string) {
+    switcherOpen = false;
+    activateList(qc, teamId, id);
   }
 
   async function deleteActive() {
@@ -904,7 +934,16 @@
     <div class="flex w-96 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card shadow-xl" style="max-height: min(560px, calc(100vh - 4rem));">
       <!-- Header: active list name + switcher, rename, collapse -->
       <div class="flex items-center gap-1.5 border-b border-border px-3 py-2">
-        <Popover.Root open={switcherOpen} onOpenChange={(v) => (switcherOpen = v)}>
+        <Popover.Root
+          open={switcherOpen}
+          onOpenChange={(v) => {
+            switcherOpen = v;
+            if (v) {
+              switcherQuery = '';
+              setTimeout(() => switcherSearchEl?.focus(), 0);
+            }
+          }}
+        >
           <Popover.Trigger>
             <button class="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-sm font-semibold hover:bg-accent/50">
               {#if renaming}
@@ -915,39 +954,108 @@
               {/if}
             </button>
           </Popover.Trigger>
-          <Popover.Content class="z-50 w-64 rounded-md border border-border bg-popover p-1 shadow-md" side="top" align="start" sideOffset={6}>
-            <div class="max-h-56 overflow-y-auto">
+          <Popover.Content class="z-50 w-72 rounded-md border border-border bg-popover p-1 shadow-md" side="top" align="start" sideOffset={6}>
+            {#if collections.length > 0}
+              <div class="relative mb-1">
+                <Search class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  bind:this={switcherSearchEl}
+                  bind:value={switcherQuery}
+                  type="search"
+                  placeholder="Find a list…"
+                  aria-label="Find a list"
+                  onkeydown={(e) => {
+                    // Enter opens the first match — type a few letters, hit Enter.
+                    if (e.key === 'Enter') {
+                      const g = switcherGroups;
+                      const first = [...g.pinned, ...g.mine, ...g.shared, ...g.otherShared][0];
+                      if (first) { e.preventDefault(); pickList(first.id); }
+                    }
+                  }}
+                  class="h-7 w-full rounded border border-input bg-background pl-7 pr-2 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+            {/if}
+            <div class="max-h-64 overflow-y-auto">
               {#snippet listEntry(c: (typeof collections)[number])}
-                <button
-                  onclick={() => { setActiveList(c.id); switcherOpen = false; }}
-                  class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent
-                    {c.id === activeId ? 'bg-accent/60 font-medium' : ''}"
+                <div
+                  class="group flex items-center gap-0.5 rounded hover:bg-accent {c.id === activeId ? 'bg-accent/60' : ''}"
                 >
-                  <span class="flex min-w-0 items-center gap-1">
-                    <span class="truncate">{c.name}</span>
-                    {#if c.shared && c.is_owner}
-                      <Users class="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Shared with team" />
-                    {/if}
-                  </span>
-                  <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                    {#if !c.is_owner}{c.owner_name} · {/if}{c.item_count} · {relTime(c.updated_at)}
-                  </span>
-                </button>
+                  <button
+                    onclick={() => pickList(c.id)}
+                    class="flex min-w-0 flex-1 items-center justify-between gap-2 py-1.5 pl-2 text-left text-sm
+                      {c.id === activeId ? 'font-medium' : ''}"
+                  >
+                    <span class="flex min-w-0 items-center gap-1">
+                      <span class="truncate">{c.name}</span>
+                      {#if c.shared && c.is_owner}
+                        <Users class="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Shared with team" />
+                      {/if}
+                    </span>
+                    <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                      {#if !c.is_owner}{c.owner_name} · {/if}{c.item_count} · {relTime(c.updated_at)}
+                    </span>
+                  </button>
+                  <button
+                    onclick={() => void togglePinned(qc, teamId, c)}
+                    title={c.pinned ? 'Unpin' : 'Pin to the top'}
+                    aria-label={c.pinned ? `Unpin ${c.name}` : `Pin ${c.name}`}
+                    aria-pressed={c.pinned}
+                    class="shrink-0 rounded p-1 hover:bg-accent/70
+                      {c.pinned ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}"
+                  >
+                    <Star class="h-3.5 w-3.5 {c.pinned ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground'}" />
+                  </button>
+                </div>
+              {/snippet}
+              {#snippet groupHeader(label: string)}
+                <p class="px-2 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground first:pt-0.5">{label}</p>
               {/snippet}
               {#if collections.length === 0}
                 <p class="px-2 py-1.5 text-xs text-muted-foreground">No lists yet.</p>
+              {:else if switcherGroupCount === 0}
+                <p class="px-2 py-1.5 text-xs text-muted-foreground">No lists match “{switcherQuery.trim()}”.</p>
               {/if}
-              {#if teamLists.length > 0}
-                <p class="px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">My lists</p>
-              {/if}
-              {#each myLists as c (c.id)}
-                {@render listEntry(c)}
-              {/each}
-              {#if teamLists.length > 0}
-                <p class="px-2 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Shared with team</p>
-                {#each teamLists as c (c.id)}
+              {#if switcherGroups.pinned.length > 0}
+                {@render groupHeader('Pinned')}
+                {#each switcherGroups.pinned as c (c.id)}
                   {@render listEntry(c)}
                 {/each}
+              {/if}
+              {#if switcherGroups.mine.length > 0}
+                {#if switcherGroupCount > 1}{@render groupHeader('My lists')}{/if}
+                {#each switcherGroups.mine as c (c.id)}
+                  {@render listEntry(c)}
+                {/each}
+              {/if}
+              {#if switcherGroups.shared.length > 0 || switcherGroups.otherShared.length > 0}
+                {@render groupHeader('Shared with team')}
+                {#each switcherGroups.shared as c (c.id)}
+                  {@render listEntry(c)}
+                {/each}
+                {#if switcherGroups.otherShared.length > 0}
+                  {#if searching || showOtherShared}
+                    {#if !searching}
+                      <button
+                        onclick={() => (showOtherShared = false)}
+                        class="flex w-full items-center gap-1 rounded px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <ChevronDown class="h-3 w-3" /> Other shared lists ({switcherGroups.otherShared.length})
+                      </button>
+                    {/if}
+                    {#each switcherGroups.otherShared as c (c.id)}
+                      {@render listEntry(c)}
+                    {/each}
+                  {:else}
+                    <button
+                      onclick={() => (showOtherShared = true)}
+                      title="Lists teammates shared that you haven’t opened yet"
+                      class="flex w-full items-center gap-1 rounded px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <ChevronRight class="h-3 w-3" /> Other shared lists ({switcherGroups.otherShared.length})
+                    </button>
+                  {/if}
+                {/if}
               {/if}
             </div>
             <div class="mt-1 flex items-center justify-between border-t border-border pt-1">
@@ -1002,6 +1110,21 @@
               </button>
             </Popover.Trigger>
             <Popover.Content class="z-50 w-48 rounded-md border border-border bg-popover p-1 shadow-md" side="top" align="end" sideOffset={6}>
+              <button
+                onclick={() => { menuOpen = false; if (activeId) void togglePinned(qc, teamId, { id: activeId, pinned: isPinned }); }}
+                disabled={!activeId}
+                class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+              >
+                <Star class="h-3.5 w-3.5 {isPinned ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground'}" />
+                {isPinned ? 'Unpin list' : 'Pin list'}
+              </button>
+              <button
+                onclick={copyActiveLink}
+                disabled={!activeId}
+                class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
+              >
+                <LinkIcon class="h-3.5 w-3.5 text-muted-foreground" /> Copy link
+              </button>
               <button
                 onclick={() => { menuOpen = false; duplicateList(); }}
                 disabled={!activeId || verbBusy}
@@ -1260,6 +1383,13 @@
   confirmLabel={hasSelection ? 'Delete' : 'Clear'}
   destructive
   onconfirm={clearItems}
+/>
+
+<CopyListLinkDialog
+  bind:open={linkPromptOpen}
+  {teamId}
+  list={linkPromptList}
+  onshared={invalidate}
 />
 
 <ConfirmDialog

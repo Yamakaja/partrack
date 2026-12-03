@@ -69,7 +69,7 @@ export const CHAPTERS: Chapter[] = [
   {
     slug: 'lists',
     title: 'Lists',
-    routes: ['/teams/:teamId/lists'],
+    routes: ['/teams/:teamId/lists/:listId', '/teams/:teamId/lists'],
   },
   {
     slug: 'orders',

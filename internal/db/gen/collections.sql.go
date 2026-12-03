@@ -135,18 +135,22 @@ func (q *Queries) DeletePartCollectionItemsByIDs(ctx context.Context, arg Delete
 const getPartCollection = `-- name: GetPartCollection :one
 SELECT pc.id, pc.user_id, pc.team_id, pc.name, pc.archived, pc.shared,
        pc.collect_capture_qty, pc.created_at, pc.updated_at,
-       u.display_name AS owner_name
+       u.display_name AS owner_name,
+       (s.pinned_at IS NOT NULL)::bool AS pinned,
+       s.last_opened_at
 FROM part_collections pc
 JOIN users u ON u.id = pc.user_id
-WHERE pc.id = $1
-  AND pc.team_id = $2
-  AND (pc.user_id = $3 OR pc.shared)
+LEFT JOIN part_collection_user_state s
+       ON s.collection_id = pc.id AND s.user_id = $1
+WHERE pc.id = $2
+  AND pc.team_id = $3
+  AND (pc.user_id = $1 OR pc.shared)
 `
 
 type GetPartCollectionParams struct {
+	UserID pgtype.UUID `json:"user_id"`
 	ID     pgtype.UUID `json:"id"`
 	TeamID pgtype.UUID `json:"team_id"`
-	UserID pgtype.UUID `json:"user_id"`
 }
 
 type GetPartCollectionRow struct {
@@ -160,11 +164,14 @@ type GetPartCollectionRow struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	OwnerName         string             `json:"owner_name"`
+	Pinned            bool               `json:"pinned"`
+	LastOpenedAt      pgtype.Timestamptz `json:"last_opened_at"`
 }
 
 // Load one list iff the user may see it: their own, or a shared one in the team.
+// Carries the acting user's own pin / last-use state, like the listing.
 func (q *Queries) GetPartCollection(ctx context.Context, arg GetPartCollectionParams) (GetPartCollectionRow, error) {
-	row := q.db.QueryRow(ctx, getPartCollection, arg.ID, arg.TeamID, arg.UserID)
+	row := q.db.QueryRow(ctx, getPartCollection, arg.UserID, arg.ID, arg.TeamID)
 	var i GetPartCollectionRow
 	err := row.Scan(
 		&i.ID,
@@ -177,6 +184,8 @@ func (q *Queries) GetPartCollection(ctx context.Context, arg GetPartCollectionPa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.OwnerName,
+		&i.Pinned,
+		&i.LastOpenedAt,
 	)
 	return i, err
 }
@@ -400,23 +409,27 @@ const listPartCollections = `-- name: ListPartCollections :many
 SELECT pc.id, pc.user_id, pc.name, pc.archived, pc.shared, pc.collect_capture_qty,
        pc.created_at, pc.updated_at,
        u.display_name                                            AS owner_name,
+       (s.pinned_at IS NOT NULL)::bool                           AS pinned,
+       s.last_opened_at,
        COUNT(pci.id)::int                                        AS item_count,
        COALESCE(SUM(pci.quantity), 0)::bigint                    AS total_quantity,
        COUNT(pci.id) FILTER (WHERE pci.quantity IS NULL)::int    AS unquantified_count,
        COUNT(pci.id) FILTER (WHERE pci.checked_at IS NOT NULL)::int AS checked_count
 FROM part_collections pc
 JOIN users u ON u.id = pc.user_id
+LEFT JOIN part_collection_user_state s
+       ON s.collection_id = pc.id AND s.user_id = $1
 LEFT JOIN part_collection_items pci ON pci.collection_id = pc.id
-WHERE pc.team_id = $1
-  AND (pc.user_id = $2 OR pc.shared)
+WHERE pc.team_id = $2
+  AND (pc.user_id = $1 OR pc.shared)
   AND ($3::bool OR pc.archived = FALSE)
-GROUP BY pc.id, u.display_name
-ORDER BY pc.updated_at DESC
+GROUP BY pc.id, u.display_name, s.pinned_at, s.last_opened_at
+ORDER BY (s.pinned_at IS NOT NULL) DESC, s.last_opened_at DESC NULLS LAST, pc.updated_at DESC, pc.id
 `
 
 type ListPartCollectionsParams struct {
-	TeamID          pgtype.UUID `json:"team_id"`
 	UserID          pgtype.UUID `json:"user_id"`
+	TeamID          pgtype.UUID `json:"team_id"`
 	IncludeArchived bool        `json:"include_archived"`
 }
 
@@ -430,6 +443,8 @@ type ListPartCollectionsRow struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	OwnerName         string             `json:"owner_name"`
+	Pinned            bool               `json:"pinned"`
+	LastOpenedAt      pgtype.Timestamptz `json:"last_opened_at"`
 	ItemCount         int32              `json:"item_count"`
 	TotalQuantity     int64              `json:"total_quantity"`
 	UnquantifiedCount int32              `json:"unquantified_count"`
@@ -438,9 +453,13 @@ type ListPartCollectionsRow struct {
 
 // Every list the user can see in the team: their own (private or shared) plus
 // teammates' shared lists. The client splits "My lists" from "Shared with
-// team" on user_id.
+// team" on user_id. The acting user's own pin / last-use state rides along
+// (LEFT JOIN on *their* row only — never another user's), and orders the
+// result: pinned first, then most recently used by this user, then most
+// recently changed by anyone. A state row for a list the user can no longer
+// see is filtered out with the list by the visibility predicate.
 func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectionsParams) ([]ListPartCollectionsRow, error) {
-	rows, err := q.db.Query(ctx, listPartCollections, arg.TeamID, arg.UserID, arg.IncludeArchived)
+	rows, err := q.db.Query(ctx, listPartCollections, arg.UserID, arg.TeamID, arg.IncludeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +477,8 @@ func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectio
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.OwnerName,
+			&i.Pinned,
+			&i.LastOpenedAt,
 			&i.ItemCount,
 			&i.TotalQuantity,
 			&i.UnquantifiedCount,
@@ -471,6 +492,29 @@ func (q *Queries) ListPartCollections(ctx context.Context, arg ListPartCollectio
 		return nil, err
 	}
 	return items, nil
+}
+
+const markPartCollectionOpened = `-- name: MarkPartCollectionOpened :one
+INSERT INTO part_collection_user_state (user_id, collection_id, last_opened_at)
+VALUES ($1, $2, now())
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET last_opened_at = now()
+RETURNING last_opened_at
+`
+
+type MarkPartCollectionOpenedParams struct {
+	UserID       pgtype.UUID `json:"user_id"`
+	CollectionID pgtype.UUID `json:"collection_id"`
+}
+
+// The user activated the list: switched to it in the panel, followed a link
+// to it, opened it on the phone, or created it. Per-user; the caller has
+// already checked the list is visible to them.
+func (q *Queries) MarkPartCollectionOpened(ctx context.Context, arg MarkPartCollectionOpenedParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, markPartCollectionOpened, arg.UserID, arg.CollectionID)
+	var last_opened_at pgtype.Timestamptz
+	err := row.Scan(&last_opened_at)
+	return last_opened_at, err
 }
 
 const setPartCollectionCaptureQty = `-- name: SetPartCollectionCaptureQty :one
@@ -558,6 +602,29 @@ func (q *Queries) SetPartCollectionItemsChecked(ctx context.Context, arg SetPart
 	return result.RowsAffected(), nil
 }
 
+const setPartCollectionPinned = `-- name: SetPartCollectionPinned :exec
+INSERT INTO part_collection_user_state (user_id, collection_id, pinned_at)
+VALUES ($1, $2,
+        CASE WHEN $3::bool THEN now() END)
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET pinned_at = CASE WHEN $3::bool
+                     THEN COALESCE(part_collection_user_state.pinned_at, now())
+                     ELSE NULL END
+`
+
+type SetPartCollectionPinnedParams struct {
+	UserID       pgtype.UUID `json:"user_id"`
+	CollectionID pgtype.UUID `json:"collection_id"`
+	Pinned       bool        `json:"pinned"`
+}
+
+// Pin ("star") or unpin a list for one user. Re-pinning keeps the original
+// pin time. The caller has already checked the list is visible to them.
+func (q *Queries) SetPartCollectionPinned(ctx context.Context, arg SetPartCollectionPinnedParams) error {
+	_, err := q.db.Exec(ctx, setPartCollectionPinned, arg.UserID, arg.CollectionID, arg.Pinned)
+	return err
+}
+
 const tickPartCollectionItemByPart = `-- name: TickPartCollectionItemByPart :one
 UPDATE part_collection_items
 SET checked_at = now(),
@@ -596,11 +663,31 @@ func (q *Queries) TickPartCollectionItemByPart(ctx context.Context, arg TickPart
 }
 
 const touchPartCollection = `-- name: TouchPartCollection :exec
-UPDATE part_collections SET updated_at = now() WHERE id = $1
+WITH touched AS (
+    UPDATE part_collections SET updated_at = now()
+    WHERE part_collections.id = $2
+    RETURNING part_collections.id
+)
+INSERT INTO part_collection_user_state (user_id, collection_id, last_opened_at)
+SELECT $1::uuid, touched.id, now() FROM touched
+ON CONFLICT (user_id, collection_id) DO UPDATE
+SET last_opened_at = now()
+WHERE part_collection_user_state.last_opened_at IS NULL
+   OR part_collection_user_state.last_opened_at < now() - interval '1 minute'
 `
 
-func (q *Queries) TouchPartCollection(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, touchPartCollection, id)
+type TouchPartCollectionParams struct {
+	ActorID pgtype.UUID `json:"actor_id"`
+	ID      pgtype.UUID `json:"id"`
+}
+
+// Every item / tick write ends here: bump the list's updated_at (for
+// everyone) and record that the acting user worked the list (for them only).
+// The use stamp is throttled to one write a minute per user and list, so a
+// scanning session does not rewrite the row on every bag; explicit opens
+// (MarkPartCollectionOpened) are not throttled.
+func (q *Queries) TouchPartCollection(ctx context.Context, arg TouchPartCollectionParams) error {
+	_, err := q.db.Exec(ctx, touchPartCollection, arg.ActorID, arg.ID)
 	return err
 }
 

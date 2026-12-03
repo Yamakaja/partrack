@@ -89,6 +89,7 @@
     { pattern: '/teams/:teamId/builds',                                                   component: Builds },
     { pattern: '/teams/:teamId/checkouts/:checkoutId',                                    component: CheckoutDetail },
     { pattern: '/teams/:teamId/checkouts',                                                component: Checkouts },
+    { pattern: '/teams/:teamId/lists/:listId',                                            component: Lists },
     { pattern: '/teams/:teamId/lists',                                                    component: Lists },
     { pattern: '/teams/:teamId/bulk-scan/:sessionId',                                     component: BulkScanReview },
     { pattern: '/teams/:teamId/bulk-scan',                                                component: BulkScan },

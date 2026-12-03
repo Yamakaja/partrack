@@ -11,12 +11,34 @@ Lists are **private until you share them**: a new list is visible only to you. T
 Lists live in a **floating panel** in the bottom-right corner — not a regular page. Collapsed, it's a small pill showing the active list's name and part count. Click the pill to expand it; collapse it again with the chevron. The panel **stays with you as you navigate** — carry your list from the parts catalog to the cart to a build without losing it.
 
 - **Create a list** from the panel header's dropdown (**+ New list**). New lists are named automatically ("Untitled list — Jul 17"); click the pencil to rename.
-- **Switch lists** from the same dropdown — one list is active at a time, most recently used first. Lists teammates have shared appear under **Shared with team**, with the owner's name.
+- **Switch lists** from the same dropdown — one list is active at a time. Type in its search box to find a list by name (or by its owner's name); Enter opens the first match. Lists teammates have shared appear under **Shared with team**, with the owner's name. See [Finding your lists](#finding-your-lists) for how the dropdown is ordered.
 - **Add parts** with the search box at the bottom of the panel. It searches your team's part catalog; pick a part, and focus jumps to the quantity field — type a count, or just press Enter to add the part without one. Parts not in the catalog yet must be [resolved and imported](scanning.md) first.
 - **Quantities are optional.** A list is a *set of parts* first; each row can carry a count. Rows without one show a **—** and are skipped (and reported) by any operation that needs quantities. Click a quantity to edit it; clear it to remove it.
 - **Notes**: hover a row for **Add note** — a free-text annotation ("half reel", "from cancelled proto").
 - Adding a part that's already on the list **merges**: an add with a quantity sums onto the row; an add without one leaves the stored quantity alone.
 - Hover any part number for the usual part card — description, parameters, **stock on hand and storage location**, so the list doubles as a "where do these live?" view.
+
+## Finding your lists
+
+Lists are ordered **for you**, the same way in the panel's dropdown, on the Manage lists page and on the phone:
+
+1. **Pinned** lists first. Click the ☆ next to any list — yours or one shared with the team — to pin it (or use **Pin list** in the panel's **⋯** menu). Pinned lists get their own **Pinned** group at the top of the dropdown. Click the ★ again to unpin.
+2. Then the lists **you** used most recently — switched to, opened from a link or on the phone, created, or worked on (adding parts, ticking rows, scanning).
+3. Then everything else, most recently changed first.
+
+Pins and "recently used" are personal: your teammates never see your pins, and their use of a shared list doesn't reorder yours.
+
+Lists teammates shared that **you have never opened** fold away under **Other shared lists (N)** — click it to expand. They show up normally once you open one (and while you're searching). Your own lists never fold.
+
+If a pinned list stops being shared with you (or is deleted), it simply disappears from your lists.
+
+## Sharing a link to a list
+
+Every list has its own link. Choose **Copy link** in the panel's **⋯** menu (or the **Copy link** button on the Manage lists page) and paste it in a chat, an issue or a note. Opening the link takes you to the list's team and opens the list in the panel, expanded.
+
+A link only works for people who can see the list. If you copy the link to one of your **private** lists, partrack asks first: **Share and copy** shares the list with the team and copies the link; **Copy anyway** copies it as is — handy for your own bookmarks, but nobody else can open it.
+
+Someone who follows a link to a list they can't open — it's private, archived, deleted, or in a team they're not in — sees a short explanation instead of the list. Ask the owner to share it (or a team admin to add you to the team). The owner of an archived list gets an **Unarchive and open** button.
 
 ## Doing things with a list
 
@@ -50,13 +72,13 @@ Because a shared list's ticks belong to the whole team, the whole-list actions �
 
 ## Managing lists
 
-**Manage lists…** in the switcher dropdown opens a page with **My lists** — all your lists, including **archived** ones — and, below it, the lists teammates have **shared with the team**. Archive is the everyday way to put a finished list away (archived lists keep their contents and can be unarchived); **Delete** removes a list permanently. Neither touches parts or stock. Share, archive and delete are only offered on your own lists.
+**Manage lists…** in the switcher dropdown opens a page with **My lists** — all your lists, including **archived** ones — and, below it, the lists teammates have **shared with the team** (in your order, with never-opened ones folded under **Other shared lists**). The search box filters both sections by list or owner name; the ☆ column pins and unpins; **Copy link** copies the list's link. Archive is the everyday way to put a finished list away (archived lists keep their contents and can be unarchived); **Delete** removes a list permanently. Neither touches parts or stock. Share, archive and delete are only offered on your own lists.
 
 ## Collecting with the phone
 
 **Collect** turns the [phone scanner](scanning.md) into the fastest way to fill a list: point it at a pile of bags and each scan lands on the list — with your desktop panel tallying live as you go.
 
-Start it from either end: the **Collect** tile on the phone menu (pick a list or create one on the spot — the picker shows your lists first, then lists shared with the team), or the **Collect on phone** button in the list panel's action bar when your scanner is connected. You can collect into a teammate's shared list just like your own.
+Start it from either end: the **Collect** tile on the phone menu (pick a list or create one on the spot — the picker shows your pinned lists first, then your own lists, then lists shared with the team, each most recently used first; with more than a handful of lists, a search box at the top finds one by name), or the **Collect on phone** button in the list panel's action bar when your scanner is connected. You can collect into a teammate's shared list just like your own.
 
 - **Quantities are a per-list choice.** The first time you collect into a list, the phone asks whether to capture piece counts; the answer is remembered for that list. With counts on, barcodes that carry a quantity (DigiKey and LCSC bags encode one) use it automatically — repeat scans of the same part add up. A barcode without a count brings up a quick number pad; type a count or **Skip** to record the part without one. partrack never invents a quantity.
 - **Unknown bags don't land on the list.** A bag that isn't in your catalog shows a card offering **Send to resolve queue** — it joins the normal [bulk-scan resolution](scanning.md) flow for later review on the desktop. Once imported, scan it again.

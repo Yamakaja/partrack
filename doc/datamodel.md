@@ -281,6 +281,18 @@ Key data:
 
 ---
 
+### List User State
+One user's own organisation of one List they can see (`part_collection_user_state`, keyed by user × list). It belongs to the *reader*, not the list: nobody else ever sees it, and it grants nothing — visibility stays entirely with the List.
+
+Key data:
+- Reference to User and List
+- **Last opened at** — when this user last opened or worked the list: switched to it in the panel, followed its link, opened it on the phone, created it, or (throttled to once a minute) wrote items or ticks on it. Null / no row = never opened.
+- **Pinned at** — non-null when the user starred the list.
+
+Every list listing is ordered per user by it: pinned first, then last opened (most recent first, never-opened last), then the list's own updated time. Teammates' shared lists the user has never opened can be folded away by the client. A row on a list the user can no longer see (unshared, archived) is filtered out with the list; deleting the list or the user removes it.
+
+---
+
 ### Build
 A recorded PCB assembly event. Captures how many boards were built from a specific BOM revision, and drives the stock deductions for each consumed component.
 
@@ -709,5 +721,5 @@ erDiagram
 | 14 | User attribution is recorded on all operational entities: Project (`created_by`), BOM Revision (`imported_by`), Build (`recorded_by`), General Checkout (`performed_by`), Order (`created_by`), and Stock Adjustment (`created_by`). These references are non-nullable — every event has an accountable user. Deactivated users are preserved so historical references remain valid. |
 | 15 | Team Membership uses four ordered roles: `viewer` (read-only) < `member` (inventory ops) < `purchaser` (procurement) < `admin` (configuration + user management). Roles are strictly hierarchical; there are no per-user permission overrides. |
 | 16 | Parameter normalisation is backed by a first-class registry rather than a hardcoded map: **Parameter Definition** (canonical parameters, with a `value_type` driving SI parsing) and **Distributor Parameter Mapping** (distributor parameter → definition, auto-populated and admin-curated). Both are global/system-level. Part Parameters carry a nullable `parameter_id` plus parsed `numeric_value`/`numeric_value_max`; user-entered parameters are resolved and parsed on write the same as distributor values, so manual parts and overrides are searchable. Numeric value-based search/filtering by parameter is in scope and implemented; automated parameter-based substitution matching remains a future concern. |
-| 17 | Lists (part collections) are owned by one user and private by default. Sharing is a single per-list "share with team" switch, not per-person grants: a shared list is visible to every team member, who may tick rows and edit items, while rename / archive / unshare / delete stay with the owner (global admins act as owner on shared lists only). Visibility is enforced in every query (team + owner-or-shared), so a private list never resolves for anyone else. Ticks record who made them. |
+| 17 | Lists (part collections) are owned by one user and private by default. Sharing is a single per-list "share with team" switch, not per-person grants: a shared list is visible to every team member, who may tick rows and edit items, while rename / archive / unshare / delete stay with the owner (global admins act as owner on shared lists only). Visibility is enforced in every query (team + owner-or-shared), so a private list never resolves for anyone else. Ticks record who made them. Finding lists is per user: each user's pins and last-opened times (List User State) order their own listings and are never shown to anyone else; a list's stable link (`/teams/:teamId/lists/:listId`) opens only for users who can see it. |
 | 18 | Part identity is editable by anyone who may work with the part, including shared global parts; accountability comes from a cross-team edit history (`part.updated` / `part.parameter_*` activity), not from locking. Hand-edited fields are pinned in `parts.user_edited_fields` and survive enrichment; aliases carry a `distributor`/`user` source so enrichment replaces only its own. A part always keeps an MPN or a description. |

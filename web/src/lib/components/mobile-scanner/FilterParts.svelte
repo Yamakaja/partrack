@@ -55,6 +55,14 @@
 
   // Pickers
   let lists = $state<ScanCollection[]>([]);
+  // Name search over the picker (server order: pinned, then your recent use).
+  let listQuery = $state('');
+  const filteredLists = $derived.by(() => {
+    const q = listQuery.trim().toLowerCase();
+    return q
+      ? lists.filter((l) => l.name.toLowerCase().includes(q) || (!l.is_owner && l.owner_name.toLowerCase().includes(q)))
+      : lists;
+  });
   let builds = $state<ScanBuildPick[]>([]);
   let orders = $state<ScanOrder[]>([]);
   const selectedOrders = new SvelteSet<string>();
@@ -221,19 +229,28 @@
       <p class="font-medium">Filter by list</p>
     </div>
     <div class="flex-1 overflow-y-auto p-4 space-y-2">
-      {#each lists as l (l.id)}
+      {#if lists.length > 5}
+        <input
+          bind:value={listQuery}
+          type="search"
+          placeholder="Find a list…"
+          aria-label="Find a list"
+          class="w-full rounded-xl bg-zinc-900 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+        />
+      {/if}
+      {#each filteredLists as l (l.id)}
         <button
           disabled={loading}
           onclick={() => startWithSource({ type: 'collection', collection_id: l.id }, l.name)}
           class="w-full flex items-center justify-between gap-3 rounded-xl bg-zinc-900 px-4 py-3.5 text-left active:bg-zinc-800 disabled:opacity-50"
         >
           <div class="min-w-0">
-            <p class="font-medium truncate">{l.name}</p>
+            <p class="font-medium truncate">{#if l.pinned}<span class="mr-1 text-yellow-400" aria-label="Pinned">★</span>{/if}{l.name}</p>
             <p class="text-xs text-zinc-400">{#if !l.is_owner}{l.owner_name} · {:else if l.shared}shared · {/if}{l.item_count} part{l.item_count === 1 ? '' : 's'}</p>
           </div>
         </button>
       {:else}
-        <p class="text-sm text-zinc-500 text-center py-6">No lists yet.</p>
+        <p class="text-sm text-zinc-500 text-center py-6">{lists.length === 0 ? 'No lists yet.' : 'No lists match.'}</p>
       {/each}
     </div>
   </div>

@@ -243,7 +243,7 @@ func (h *Handler) PickScan(w http.ResponseWriter, r *http.Request) {
 // fans out the list and scanner events, and writes the reply — the tail every
 // mutating pick path shares.
 func (h *Handler) finishPickWrite(w http.ResponseWriter, r *http.Request, sess *dbgen.ScanSession, c dbgen.GetPartCollectionRow, resp map[string]any, label string) {
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -325,7 +325,7 @@ func (h *Handler) SetScanCollectionChecked(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}

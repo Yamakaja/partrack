@@ -44,6 +44,13 @@ type collectionResponse struct {
 	TotalQuantity     int64  `json:"total_quantity"`
 	UnquantifiedCount int32  `json:"unquantified_count"`
 	CheckedCount      int32  `json:"checked_count"`
+	// The acting user's own organisation state — per user, never another's.
+	// Pinned lists sort first; last_opened_at (null = never opened by you)
+	// orders the rest. opened_by_me is last_opened_at != null, spelled out so
+	// clients can collapse "shared lists I have never looked at".
+	Pinned       bool    `json:"pinned"`
+	LastOpenedAt *string `json:"last_opened_at"`
+	OpenedByMe   bool    `json:"opened_by_me"`
 }
 
 type collectionItemResponse struct {
@@ -97,7 +104,18 @@ func collectionRowToResponse(c dbgen.GetPartCollectionRow, actor collectionActor
 		CollectCaptureQty: c.CollectCaptureQty,
 		CreatedAt:         c.CreatedAt.Time.UTC().Format(time.RFC3339),
 		UpdatedAt:         c.UpdatedAt.Time.UTC().Format(time.RFC3339),
+		Pinned:            c.Pinned,
+		LastOpenedAt:      timestamptzString(c.LastOpenedAt),
+		OpenedByMe:        c.LastOpenedAt.Valid,
 	}
+}
+
+// collectionTouch is the TouchPartCollection argument every item / tick write
+// uses: bump the list for everyone, record the use for the acting user.
+func collectionTouch(r *http.Request, id pgtype.UUID) dbgen.TouchPartCollectionParams {
+	var actor pgtype.UUID
+	_ = actor.Scan(userIDFromContext(r)) //nolint:errcheck // authenticated route; an invalid id just records nothing
+	return dbgen.TouchPartCollectionParams{ID: id, ActorID: actor}
 }
 
 // withCollectionUpdate folds the table row an UPDATE returned back onto the
@@ -239,7 +257,9 @@ func (h *Handler) publishCollectionChanged(r *http.Request, teamID pgtype.UUID, 
 
 // ListCollections handles GET /api/v1/teams/{teamId}/collections
 // Query params: archived=true to include archived lists. Returns the actor's
-// own lists and teammates' shared lists; `is_owner` splits them.
+// own lists and teammates' shared lists; `is_owner` splits them. Ordered for
+// the acting user: their pinned lists first, then the lists they used most
+// recently, then by updated_at.
 func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
 	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
@@ -260,6 +280,7 @@ func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
 			ID: c.ID, UserID: c.UserID, Name: c.Name, Archived: c.Archived,
 			Shared: c.Shared, CollectCaptureQty: c.CollectCaptureQty,
 			CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, OwnerName: c.OwnerName,
+			Pinned: c.Pinned, LastOpenedAt: c.LastOpenedAt,
 		}, actor)
 		cr.ItemCount = c.ItemCount
 		cr.TotalQuantity = c.TotalQuantity
@@ -296,10 +317,19 @@ func (h *Handler) CreateCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
+	// Creating a list is using it: it sorts to the top of the creator's lists.
+	opened, err := h.Queries.MarkPartCollectionOpened(r.Context(), dbgen.MarkPartCollectionOpenedParams{
+		UserID: actor.ID, CollectionID: c.ID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
 	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	u := middleware.UserFromContext(r.Context())
 	writeJSON(w, http.StatusCreated, collectionRowToResponse(withCollectionUpdate(dbgen.GetPartCollectionRow{
 		ID: c.ID, UserID: c.UserID, TeamID: c.TeamID, CreatedAt: c.CreatedAt, OwnerName: u.DisplayName,
+		LastOpenedAt: opened,
 	}, c), actor))
 }
 
@@ -358,6 +388,7 @@ func (h *Handler) GetCollection(w http.ResponseWriter, r *http.Request) {
 		"is_owner": resp.IsOwner, "can_manage": resp.CanManage,
 		"collect_capture_qty": resp.CollectCaptureQty,
 		"created_at":          resp.CreatedAt, "updated_at": resp.UpdatedAt,
+		"pinned": resp.Pinned, "last_opened_at": resp.LastOpenedAt, "opened_by_me": resp.OpenedByMe,
 		"items": itemsResp,
 	})
 }
@@ -463,6 +494,61 @@ func (h *Handler) DeleteCollection(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// SetCollectionPinned handles PUT (pin) and DELETE (unpin)
+// /api/v1/teams/{teamId}/collections/{collectionId}/pin — the acting user's
+// own star on any list they can see (their own or a shared one). Idempotent.
+// Per-user state: the event goes to this user's tabs and phone only.
+func (h *Handler) SetCollectionPinned(w http.ResponseWriter, r *http.Request) {
+	actor, teamID, ok := collectionScope(w, r)
+	if !ok {
+		return
+	}
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
+	if !ok {
+		return
+	}
+	pinned := r.Method == http.MethodPut
+	if err := h.Queries.SetPartCollectionPinned(r.Context(), dbgen.SetPartCollectionPinnedParams{
+		UserID: actor.ID, CollectionID: c.ID, Pinned: pinned,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	h.publishCollectionChanged(r, teamID, c.ID, false)
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.ID.String(), "pinned": pinned})
+}
+
+// MarkCollectionOpened handles POST /api/v1/teams/{teamId}/collections/{collectionId}/opened
+// The client calls it when the user activates a list — picks it in the panel's
+// switcher, follows a link to it, opens it from Manage lists. Records the
+// acting user's last_opened_at (ordering only; per user, no event — the caller
+// refetches its own listing).
+func (h *Handler) MarkCollectionOpened(w http.ResponseWriter, r *http.Request) {
+	actor, teamID, ok := collectionScope(w, r)
+	if !ok {
+		return
+	}
+	c, ok := h.requireCollectionVisible(w, r, actor, teamID)
+	if !ok {
+		return
+	}
+	h.markCollectionOpened(w, r, actor.ID, c.ID)
+}
+
+// markCollectionOpened records the open and answers {id, last_opened_at}.
+func (h *Handler) markCollectionOpened(w http.ResponseWriter, r *http.Request, userID, collectionID pgtype.UUID) {
+	at, err := h.Queries.MarkPartCollectionOpened(r.Context(), dbgen.MarkPartCollectionOpenedParams{
+		UserID: userID, CollectionID: collectionID,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": collectionID.String(), "last_opened_at": timestamptzString(at),
+	})
+}
+
 // AddCollectionItem handles POST /api/v1/teams/{teamId}/collections/{collectionId}/items
 // Body: {part_id, quantity?, note?}. Adding an existing part merges: a carried
 // quantity sums onto the row, a bare add leaves the stored quantity untouched.
@@ -509,7 +595,7 @@ func (h *Handler) AddCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -590,7 +676,7 @@ func (h *Handler) BulkAddCollectionItems(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if err := qtx.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := qtx.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -683,7 +769,7 @@ func (h *Handler) AddSearchResultsToCollection(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	if err := qtx.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := qtx.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -757,7 +843,7 @@ func (h *Handler) UpdateCollectionItem(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -810,7 +896,7 @@ func (h *Handler) ClearCollectionItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -844,7 +930,7 @@ func (h *Handler) DeleteCollectionItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "item not found", "NOT_FOUND")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
@@ -919,7 +1005,7 @@ func (h *Handler) SetCollectionItemsChecked(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	if err := h.Queries.TouchPartCollection(r.Context(), c.ID); err != nil {
+	if err := h.Queries.TouchPartCollection(r.Context(), collectionTouch(r, c.ID)); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
