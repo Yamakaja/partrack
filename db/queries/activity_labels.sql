@@ -1,5 +1,5 @@
 -- Narrow lookups feeding activity-log subject labels (formatted by
--- internal/activity/label.go). Kept apart from the full domain fetches so the
+-- internal/objectref/label.go). Kept apart from the full domain fetches so the
 -- write path pays for one indexed read rather than a wide join it won't use.
 
 -- name: GetPartLabelFields :one

@@ -1226,10 +1226,23 @@ func (h *Handler) ConvertCart(w http.ResponseWriter, r *http.Request) {
 	if orderIDs == nil {
 		orderIDs = []string{}
 	}
+	// Every created order is a ref (order_1 … order_N) so the feed can link
+	// them; a cart converts into one order per distributor, so N stays small.
+	orderRefs := make(map[string]activity.Ref, len(orderIDs))
+	for i, id := range orderIDs {
+		var oid pgtype.UUID
+		if oid.Scan(id) != nil {
+			continue
+		}
+		orderRefs[fmt.Sprintf("order_%d", i+1)] = activity.Ref{
+			Type: "order", ID: id, Label: h.orderLabel(r.Context(), oid, teamID),
+		}
+	}
 	h.record(r, activity.Event{
 		TeamID:  teamID,
 		Action:  "cart.converted",
 		Feed:    activity.FeedTeam,
+		Refs:    orderRefs,
 		Values:  map[string]any{"order_count": len(orderIDs)},
 		Summary: fmt.Sprintf("Converted the cart into %d order(s)", len(orderIDs)),
 	})

@@ -27,11 +27,19 @@
   function isKnownKind(t: string): t is ObjectKind {
     return (OBJECT_KINDS as string[]).includes(t);
   }
+
+  // Plain links (a list page, a kind with no ObjectRef) dress like a linked
+  // ObjectRef, so every link in the sentence reads the same.
+  const linkClass =
+    'font-medium underline decoration-dotted decoration-foreground/30 underline-offset-[3px] hover:decoration-solid hover:decoration-foreground';
 </script>
 
+<!-- The row itself is not a link — a sentence can name several objects (a part,
+     the order it arrived on, the build it was kitted for), and each is its own
+     link. So the row takes no hover highlight that would suggest otherwise. -->
 <div
-  class="flex gap-3 px-4 py-3 border-b border-border transition-colors
-    {isNotFound ? 'bg-warning-subtle' : 'hover:bg-accent/50'}"
+  class="flex gap-3 px-4 py-3 border-b border-border
+    {isNotFound ? 'bg-warning-subtle' : ''}"
 >
   <!-- Icon / part thumbnail -->
   <div class="shrink-0 w-10 h-10 rounded-full overflow-hidden flex items-center justify-center text-xs
@@ -52,15 +60,18 @@
         {#if showActor && item.actor_label}<UserRef name={item.actor_label} class="mr-1" />{/if}
         {#each segments as seg}
           {#if seg.kind === 'text'}{seg.text}
+          {:else if seg.kind === 'link'}<a href={seg.url} use:linkAction class={linkClass}>{seg.label}</a>
           {:else if isKnownKind(seg.refType) && seg.id}<ObjectRef
               kind={seg.refType}
               id={seg.id}
               {teamId}
               label={seg.label}
+              fallback={seg.fallback}
               href={seg.url}
+              parentId={seg.parentId}
             />
-          {:else if seg.url}<a href={seg.url} use:linkAction class="font-medium hover:underline">{seg.label}</a>
-          {:else}<span class="font-medium">{seg.label}</span>{/if}
+          {:else if seg.url}<a href={seg.url} use:linkAction class={linkClass}>{seg.label ?? seg.fallback}</a>
+          {:else}<span class="font-medium">{seg.label ?? seg.fallback}</span>{/if}
         {/each}
       </span>
       <span class="text-[10px] text-muted-foreground shrink-0 whitespace-nowrap">{formatRelative(item.created_at)}</span>

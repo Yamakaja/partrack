@@ -74,7 +74,7 @@ type GetPartLabelFieldsRow struct {
 }
 
 // Narrow lookups feeding activity-log subject labels (formatted by
-// internal/activity/label.go). Kept apart from the full domain fetches so the
+// internal/objectref/label.go). Kept apart from the full domain fetches so the
 // write path pays for one indexed read rather than a wide join it won't use.
 func (q *Queries) GetPartLabelFields(ctx context.Context, id pgtype.UUID) (GetPartLabelFieldsRow, error) {
 	row := q.db.QueryRow(ctx, getPartLabelFields, id)

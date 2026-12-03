@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/Yamakaja/partrack/internal/apitypes"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Yamakaja/partrack/internal/activity"
@@ -376,11 +377,19 @@ func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request) {
 	if checkout.Reason != nil && *checkout.Reason != "" {
 		checkoutSummary += ": " + *checkout.Reason
 	}
+	checkoutValues := map[string]any{"item_count": len(lineItemResults)}
+	if checkout.Reason != nil && strings.TrimSpace(*checkout.Reason) != "" {
+		checkoutValues["reason"] = strings.TrimSpace(*checkout.Reason)
+	}
 	h.record(r, activity.Event{
-		TeamID:  teamID,
-		Action:  "checkout.created",
-		Feed:    activity.FeedTeam,
-		Values:  map[string]any{"item_count": len(lineItemResults)},
+		TeamID: teamID,
+		Action: "checkout.created",
+		Feed:   activity.FeedTeam,
+		// Checkouts have no detail page; the feed links the subject to the
+		// checkouts list, which highlights it. Labelled by the short id the
+		// list shows in its ID column.
+		Subject: &activity.Ref{Type: "checkout", ID: checkout.ID.String(), Label: "checkout " + checkout.ID.String()[:8]},
+		Values:  checkoutValues,
 		Summary: checkoutSummary,
 	})
 

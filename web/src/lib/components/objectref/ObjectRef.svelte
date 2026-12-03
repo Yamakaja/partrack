@@ -10,8 +10,13 @@
   import ObjectHoverCard from './ObjectHoverCard.svelte';
 
   // Inline reference to any linkable partrack object: a quiet link with a dotted
-  // underline (the app-wide hover-card affordance), a status dot when the state
-  // is worth noticing mid-sentence, and a hover card for kinds that have one.
+  // underline, a status dot when the state is worth noticing mid-sentence, and a
+  // hover card for kinds that have one.
+  //
+  // The underline means "this navigates" and nothing else. A ref with no route
+  // (link={false}, or a kind/id the client can't route) renders as plain text —
+  // its hover card still opens, but it must not dress up as a link it isn't.
+  // Inside a clickable row that is what lets the row's own affordance read.
   //
   // Identity can be supplied or resolved. A caller holding the display fields —
   // which nearly every list row does — passes `label`, and the ref never touches
@@ -24,6 +29,7 @@
     label = null,
     status = null,
     href = null,
+    parentId: parentIdProp = null,
     fallback = null,
     mono = null,
     variant = 'inline',
@@ -41,6 +47,8 @@
     status?: string | null;
     /** Route override — required for revisions, which nest under their project. */
     href?: string | null;
+    /** The object this one nests under — a revision's project. Routes and cards it. */
+    parentId?: string | null;
     /** Shown when neither the caller nor the resolver produced a label. */
     fallback?: string | null;
     /**
@@ -78,7 +86,9 @@
 
   const text = $derived(label ?? resolved?.label ?? fallback ?? '');
   const effectiveStatus = $derived(status ?? resolved?.status ?? null);
-  const url = $derived(href ?? resolved?.href ?? (teamId ? objectHref(kind, teamId, id) : null));
+  const url = $derived(
+    href ?? resolved?.href ?? (teamId ? objectHref(kind, teamId, id, parentIdProp) : null),
+  );
   const linked = $derived(link && !!url);
 
   // Nothing to show: name the type rather than rendering an empty link, so a
@@ -86,10 +96,13 @@
   const placeholder = $derived(!text);
   const display = $derived(text || KIND_META[kind].label.toLowerCase());
 
-  // A revision's card needs its project. The id alone can't supply it, but the
-  // route can — every revision href nests under /projects/{id}/.
+  // A revision's card needs its project. The id alone can't supply it; the
+  // caller may, and otherwise the route can — every revision href nests under
+  // /projects/{id}/.
   const parentId = $derived.by(() => {
-    if (kind !== 'revision' || !url) return null;
+    if (kind !== 'revision') return null;
+    if (parentIdProp) return parentIdProp;
+    if (!url) return null;
     return url.match(/\/projects\/([^/]+)\/revisions\//)?.[1] ?? null;
   });
 
@@ -115,9 +128,8 @@
       : cn(
           'text-xs font-medium',
           isMono ? 'font-mono' : 'font-sans',
-          (hover || linked) &&
-            'underline decoration-dotted decoration-foreground/30 underline-offset-[3px]',
-          linked && 'hover:decoration-solid hover:decoration-foreground',
+          linked &&
+            'underline decoration-dotted decoration-foreground/30 underline-offset-[3px] hover:decoration-solid hover:decoration-foreground',
           standIn && 'font-sans font-normal italic',
           className,
         ),

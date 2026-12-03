@@ -1665,6 +1665,9 @@ func (h *Handler) ConfirmScan(w http.ResponseWriter, r *http.Request) {
 		Action:  "scan.order_received",
 		Feed:    activity.FeedPersonal,
 		Subject: &activity.Ref{Type: "part", ID: li.PartID.String(), Label: ps.MPN},
+		Refs: map[string]activity.Ref{
+			"order": {Type: "order", ID: orderID.String(), Label: h.orderLabel(r.Context(), orderID, teamID)},
+		},
 		Values:  map[string]any{"qty": qty, "order_id": orderID.String(), "line_item_id": lineItemID.String()},
 		Summary: fmt.Sprintf("Received %d× %s", qty, ps.MPN),
 	})
@@ -2369,13 +2372,20 @@ func (h *Handler) PatchScanInventoryEntry(w http.ResponseWriter, r *http.Request
 
 	// Activity: personal scan storage assignment.
 	meta := map[string]any{"inventory_entry_id": entry.ID.String()}
+	var storageRefs map[string]activity.Ref
 	if entry.StorageLocationID.Valid {
 		meta["location_id"] = entry.StorageLocationID.String()
+		storageRefs = map[string]activity.Ref{"location": {
+			Type:  "storage",
+			ID:    entry.StorageLocationID.String(),
+			Label: h.storageLabel(r.Context(), entry.StorageLocationID, sess.TeamID),
+		}}
 	}
 	h.scanActivity(sess, activity.Event{
 		Action:  "scan.storage_assigned",
 		Feed:    activity.FeedPersonal,
 		Subject: &activity.Ref{Type: "part", ID: entry.PartID.String(), Label: h.partLabel(r.Context(), entry.PartID)},
+		Refs:    storageRefs,
 		Values:  meta,
 		Summary: "Assigned storage location",
 	})
@@ -2923,6 +2933,7 @@ func (h *Handler) KittingConfirm(w http.ResponseWriter, r *http.Request) {
 		Action:  "scan.kitting_confirmed",
 		Feed:    activity.FeedPersonal,
 		Subject: &activity.Ref{Type: "part", ID: partID.String(), Label: h.partLabel(r.Context(), partID)},
+		Refs:    kittingBuildRef(ks),
 		Values:  map[string]any{"qty": qty, "kitting_session_id": ks.ID.String(), "build_id": ks.BuildID.String()},
 		Summary: fmt.Sprintf("Kitted %d×", qty),
 	})
@@ -3030,6 +3041,7 @@ func (h *Handler) KittingShortfall(w http.ResponseWriter, r *http.Request) {
 		Action:  "scan.kitting_shortfall",
 		Feed:    activity.FeedPersonal,
 		Subject: &activity.Ref{Type: "part", ID: partID.String(), Label: h.partLabel(r.Context(), partID)},
+		Refs:    kittingBuildRef(ks),
 		Values:  map[string]any{"qty": qty, "kitting_session_id": ks.ID.String(), "build_id": ks.BuildID.String(), "quantity_needed": item.QuantityNeeded},
 		Summary: fmt.Sprintf("Kitting shortfall (%d available)", qty),
 	})

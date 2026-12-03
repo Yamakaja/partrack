@@ -80,9 +80,11 @@ SELECT al.id, al.team_id, al.actor_user_id, al.actor_label, al.source,
        p.manufacturer      AS part_manufacturer,
        p.image_url         AS part_image_url,
        ie.id               AS inventory_entry_id,
-       ie.quantity_on_hand AS inventory_quantity_on_hand
+       ie.quantity_on_hand AS inventory_quantity_on_hand,
+       br.project_id       AS subject_revision_project_id
 FROM activity_log al
 LEFT JOIN parts p              ON al.subject_type = 'part' AND al.subject_id = p.id
+LEFT JOIN bom_revisions br     ON al.subject_type = 'revision' AND al.subject_id = br.id
 LEFT JOIN inventory_entries ie ON al.subject_type = 'part'
                                AND al.subject_id = ie.part_id
                                AND ie.team_id = al.team_id
@@ -114,27 +116,30 @@ type ListActivityParams struct {
 }
 
 type ListActivityRow struct {
-	ID                      pgtype.UUID        `json:"id"`
-	TeamID                  pgtype.UUID        `json:"team_id"`
-	ActorUserID             pgtype.UUID        `json:"actor_user_id"`
-	ActorLabel              *string            `json:"actor_label"`
-	Source                  string             `json:"source"`
-	Action                  string             `json:"action"`
-	Feed                    string             `json:"feed"`
-	SubjectType             *string            `json:"subject_type"`
-	SubjectID               pgtype.UUID        `json:"subject_id"`
-	SubjectLabel            *string            `json:"subject_label"`
-	Summary                 *string            `json:"summary"`
-	Payload                 []byte             `json:"payload"`
-	CreatedAt               pgtype.Timestamptz `json:"created_at"`
-	PartManufacturer        *string            `json:"part_manufacturer"`
-	PartImageUrl            *string            `json:"part_image_url"`
-	InventoryEntryID        pgtype.UUID        `json:"inventory_entry_id"`
-	InventoryQuantityOnHand *int32             `json:"inventory_quantity_on_hand"`
+	ID                       pgtype.UUID        `json:"id"`
+	TeamID                   pgtype.UUID        `json:"team_id"`
+	ActorUserID              pgtype.UUID        `json:"actor_user_id"`
+	ActorLabel               *string            `json:"actor_label"`
+	Source                   string             `json:"source"`
+	Action                   string             `json:"action"`
+	Feed                     string             `json:"feed"`
+	SubjectType              *string            `json:"subject_type"`
+	SubjectID                pgtype.UUID        `json:"subject_id"`
+	SubjectLabel             *string            `json:"subject_label"`
+	Summary                  *string            `json:"summary"`
+	Payload                  []byte             `json:"payload"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	PartManufacturer         *string            `json:"part_manufacturer"`
+	PartImageUrl             *string            `json:"part_image_url"`
+	InventoryEntryID         pgtype.UUID        `json:"inventory_entry_id"`
+	InventoryQuantityOnHand  *int32             `json:"inventory_quantity_on_hand"`
+	SubjectRevisionProjectID pgtype.UUID        `json:"subject_revision_project_id"`
 }
 
 // Cursor-paginated feed. scope_team=true → team-wide (feed='team') for purchaser+;
 // scope_team=false → the caller's own rows (any feed). Optional action filter.
+// subject_revision_project_id is the project of a revision subject: rows
+// recorded before the recorder kept the subject's parent still need it to link.
 func (q *Queries) ListActivity(ctx context.Context, arg ListActivityParams) ([]ListActivityRow, error) {
 	rows, err := q.db.Query(ctx, listActivity,
 		arg.TeamID,
@@ -170,6 +175,7 @@ func (q *Queries) ListActivity(ctx context.Context, arg ListActivityParams) ([]L
 			&i.PartImageUrl,
 			&i.InventoryEntryID,
 			&i.InventoryQuantityOnHand,
+			&i.SubjectRevisionProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -212,15 +218,17 @@ func (q *Queries) MarkActivityResolved(ctx context.Context, arg MarkActivityReso
 }
 
 const recentTeamActivity = `-- name: RecentTeamActivity :many
-SELECT id, actor_label, source, action, feed,
-       subject_type, subject_id, subject_label, summary, payload, created_at
-FROM activity_log
-WHERE team_id = $1 AND feed = 'team'
+SELECT al.id, al.actor_label, al.source, al.action, al.feed,
+       al.subject_type, al.subject_id, al.subject_label, al.summary, al.payload, al.created_at,
+       br.project_id AS subject_revision_project_id
+FROM activity_log al
+LEFT JOIN bom_revisions br ON al.subject_type = 'revision' AND al.subject_id = br.id
+WHERE al.team_id = $1 AND al.feed = 'team'
   AND (
     array_length($2::text[], 1) IS NULL
-    OR action = ANY($2::text[])
+    OR al.action = ANY($2::text[])
   )
-ORDER BY created_at DESC, id DESC
+ORDER BY al.created_at DESC, al.id DESC
 LIMIT $3
 `
 
@@ -231,17 +239,18 @@ type RecentTeamActivityParams struct {
 }
 
 type RecentTeamActivityRow struct {
-	ID           pgtype.UUID        `json:"id"`
-	ActorLabel   *string            `json:"actor_label"`
-	Source       string             `json:"source"`
-	Action       string             `json:"action"`
-	Feed         string             `json:"feed"`
-	SubjectType  *string            `json:"subject_type"`
-	SubjectID    pgtype.UUID        `json:"subject_id"`
-	SubjectLabel *string            `json:"subject_label"`
-	Summary      *string            `json:"summary"`
-	Payload      []byte             `json:"payload"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ID                       pgtype.UUID        `json:"id"`
+	ActorLabel               *string            `json:"actor_label"`
+	Source                   string             `json:"source"`
+	Action                   string             `json:"action"`
+	Feed                     string             `json:"feed"`
+	SubjectType              *string            `json:"subject_type"`
+	SubjectID                pgtype.UUID        `json:"subject_id"`
+	SubjectLabel             *string            `json:"subject_label"`
+	Summary                  *string            `json:"summary"`
+	Payload                  []byte             `json:"payload"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	SubjectRevisionProjectID pgtype.UUID        `json:"subject_revision_project_id"`
 }
 
 // Top-N team feed for the dashboard widget, restricted to the milestone actions
@@ -269,6 +278,7 @@ func (q *Queries) RecentTeamActivity(ctx context.Context, arg RecentTeamActivity
 			&i.Summary,
 			&i.Payload,
 			&i.CreatedAt,
+			&i.SubjectRevisionProjectID,
 		); err != nil {
 			return nil, err
 		}

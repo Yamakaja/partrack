@@ -26,7 +26,7 @@
     all: [],
     parts: ['part.created', 'scan.part_imported', 'scan.part_not_found', 'scan.bag_scanned'],
     stock: ['inventory.adjusted', 'checkout.created', 'scan.stock_adjusted', 'scan.storage_assigned'],
-    orders: ['order.item_received', 'order.cancelled', 'order.external_linked', 'cart.converted', 'scan.order_received'],
+    orders: ['order.item_received', 'order.received', 'order.cancelled', 'order.external_linked', 'cart.converted', 'scan.order_received'],
     builds: ['build.submitted', 'build.assembled', 'build.cancelled', 'scan.kitting_confirmed', 'scan.kitting_shortfall'],
     projects: ['project.created', 'bom.imported'],
   };

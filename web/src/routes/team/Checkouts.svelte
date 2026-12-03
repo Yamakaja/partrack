@@ -13,7 +13,7 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Dialog } from 'bits-ui';
-  import { navigate } from '$lib/router/index.svelte.js';
+  import { currentRoute } from '$lib/router/index.svelte.js';
   import { pushToast } from '$lib/stores/toasts.svelte.js';
   import { Plus, Trash2 } from 'lucide-svelte';
   import type { InventoryEntry } from '$lib/types/inventory.js';
@@ -186,6 +186,19 @@
     await submitCheckout(reconcileMap);
   }
 
+  // A checkout has no page of its own, so references to one (the activity feed)
+  // land here with ?highlight=<id>; mark that row and bring it into view.
+  const highlightId = $derived.by(() => {
+    void currentRoute().id;
+    return new URLSearchParams(window.location.search).get('highlight');
+  });
+  $effect(() => {
+    if (!highlightId || !checkoutsQuery.data) return;
+    document
+      .querySelector(`[data-checkout-id="${CSS.escape(highlightId)}"]`)
+      ?.scrollIntoView({ block: 'center' });
+  });
+
   function shortId(id: string): string {
     return id.slice(0, 8);
   }
@@ -230,7 +243,10 @@
           </TableHeader>
           <TableBody>
             {#each data.items as checkout (checkout.id)}
-              <TableRow class="cursor-pointer" onclick={() => navigate(`/teams/${teamId}/checkouts/${checkout.id}`)}>
+              <TableRow
+                class={checkout.id === highlightId ? 'bg-accent' : ''}
+                data-checkout-id={checkout.id}
+              >
                 <TableCell class="font-mono text-xs text-muted-foreground">{shortId(checkout.id)}</TableCell>
                 <TableCell class="font-medium">{checkout.created_by_display_name}</TableCell>
                 <TableCell class="text-muted-foreground">{checkout.items?.length ?? 0}</TableCell>

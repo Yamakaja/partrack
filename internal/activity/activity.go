@@ -60,6 +60,13 @@ type Ref struct {
 	Parent *Ref   `json:"parent,omitempty"` // optional context, e.g. a revision's project
 }
 
+// PayloadSubjectParent is the payload key holding Event.Subject.Parent. The
+// subject itself lives in dedicated columns, which have no room for its parent,
+// so the parent rides in the payload; the read path surfaces it as
+// subject.parent. Some kinds can't be routed without it (a revision's page
+// nests under its project).
+const PayloadSubjectParent = "subject_parent"
+
 // Event is a single activity to record. TeamID/ActorID/Source/Action/Feed are
 // required; the rest are optional and shape the rendered sentence.
 type Event struct {
@@ -261,6 +268,9 @@ func (e Event) subjectCols() (*string, pgtype.UUID, *string) {
 // payloadJSON marshals the non-empty structured parts into the JSONB column.
 func (e Event) payloadJSON() []byte {
 	m := map[string]any{}
+	if e.Subject != nil && e.Subject.Parent != nil {
+		m[PayloadSubjectParent] = e.Subject.Parent
+	}
 	if len(e.Refs) > 0 {
 		m["refs"] = e.Refs
 	}

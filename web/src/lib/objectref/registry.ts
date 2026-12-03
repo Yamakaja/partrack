@@ -127,10 +127,10 @@ export const TONE_BADGE: Record<Tone, string> = {
 
 /**
  * Frontend route for an object, or null when it can't be derived here. A
- * revision lives under its project, so its href only comes from the server
- * (or an explicit prop) — the id alone is not enough.
+ * revision lives under its project, so it needs `parentId` (the project id);
+ * without one its href has to come from the server or an explicit prop.
  */
-export function objectHref(kind: ObjectKind, teamId: string, id: string): string | null {
+export function objectHref(kind: ObjectKind, teamId: string, id: string, parentId?: string | null): string | null {
   if (!teamId || !id) return null;
   const base = `/teams/${teamId}`;
   switch (kind) {
@@ -144,6 +144,8 @@ export function objectHref(kind: ObjectKind, teamId: string, id: string): string
       return `${base}/builds/${id}`;
     case 'storage':
       return `${base}/storage/${id}`;
+    case 'revision':
+      return parentId ? `${base}/projects/${parentId}/revisions/${id}` : null;
     default:
       return null;
   }

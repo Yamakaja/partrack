@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Yamakaja/partrack/internal/activity"
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
 	"github.com/Yamakaja/partrack/internal/middleware"
 	"github.com/go-chi/chi/v5"
@@ -94,25 +95,20 @@ func (h *Handler) ListActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type subjectOut struct {
-		Type  string `json:"type"`
-		ID    string `json:"id"`
-		Label string `json:"label"`
-	}
 	type activityItem struct {
-		ID                      string          `json:"id"`
-		Action                  string          `json:"action"`
-		Feed                    string          `json:"feed"`
-		Source                  string          `json:"source"`
-		ActorLabel              *string         `json:"actor_label"`
-		Subject                 *subjectOut     `json:"subject"`
-		Summary                 *string         `json:"summary"`
-		Payload                 json.RawMessage `json:"payload,omitempty"`
-		CreatedAt               string          `json:"created_at"`
-		PartManufacturer        *string         `json:"part_manufacturer"`
-		PartImageURL            *string         `json:"part_image_url"`
-		InventoryEntryID        *string         `json:"inventory_entry_id"`
-		InventoryQuantityOnHand *int32          `json:"inventory_quantity_on_hand"`
+		ID                      string           `json:"id"`
+		Action                  string           `json:"action"`
+		Feed                    string           `json:"feed"`
+		Source                  string           `json:"source"`
+		ActorLabel              *string          `json:"actor_label"`
+		Subject                 *activitySubject `json:"subject"`
+		Summary                 *string          `json:"summary"`
+		Payload                 json.RawMessage  `json:"payload,omitempty"`
+		CreatedAt               string           `json:"created_at"`
+		PartManufacturer        *string          `json:"part_manufacturer"`
+		PartImageURL            *string          `json:"part_image_url"`
+		InventoryEntryID        *string          `json:"inventory_entry_id"`
+		InventoryQuantityOnHand *int32           `json:"inventory_quantity_on_hand"`
 	}
 
 	hasMore := len(rows) > int(limit)
@@ -134,13 +130,8 @@ func (h *Handler) ListActivity(w http.ResponseWriter, r *http.Request) {
 			PartManufacturer: row.PartManufacturer,
 			PartImageURL:     row.PartImageUrl,
 		}
-		if row.SubjectID.Valid && row.SubjectType != nil {
-			item.Subject = &subjectOut{
-				Type:  *row.SubjectType,
-				ID:    row.SubjectID.String(),
-				Label: derefStr(row.SubjectLabel),
-			}
-		}
+		item.Subject = buildActivitySubject(row.SubjectType, row.SubjectID, row.SubjectLabel,
+			row.Payload, row.SubjectRevisionProjectID)
 		if row.InventoryEntryID.Valid {
 			s := row.InventoryEntryID.String()
 			item.InventoryEntryID = &s
@@ -163,4 +154,54 @@ func (h *Handler) ListActivity(w http.ResponseWriter, r *http.Request) {
 		"next_cursor_time": nextCursorTime,
 		"next_cursor_id":   nextCursorID,
 	})
+}
+
+// activitySubject is an activity row's primary entity as the feed renders it.
+// Parent is the context some kinds need to be routed at all — a revision's page
+// nests under its project — and is omitted for kinds that stand alone.
+type activitySubject struct {
+	Type   string             `json:"type"`
+	ID     string             `json:"id"`
+	Label  string             `json:"label"`
+	Parent *activitySubjectID `json:"parent,omitempty"`
+}
+
+type activitySubjectID struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
+// activityParentKind maps a subject kind to the kind of the parent its route
+// nests under — the kinds whose parent the read path recovers by join.
+var activityParentKind = map[string]string{
+	"revision": "project",
+}
+
+// buildActivitySubject assembles a row's subject, or nil when it has none.
+//
+// The parent recorded with the row (payload.subject_parent) wins: it is the
+// snapshot taken at write time. Rows written before the recorder kept it fall
+// back to joinedParentID — the parent looked up at read time — so they link
+// without a backfill.
+func buildActivitySubject(subjectType *string, subjectID pgtype.UUID, label *string, payload []byte, joinedParentID pgtype.UUID) *activitySubject {
+	if !subjectID.Valid || subjectType == nil {
+		return nil
+	}
+	out := &activitySubject{Type: *subjectType, ID: subjectID.String(), Label: derefStr(label)}
+	if len(payload) > 0 {
+		var p map[string]json.RawMessage
+		if json.Unmarshal(payload, &p) == nil {
+			var parent activity.Ref
+			if raw, ok := p[activity.PayloadSubjectParent]; ok &&
+				json.Unmarshal(raw, &parent) == nil && parent.Type != "" && parent.ID != "" {
+				out.Parent = &activitySubjectID{Type: parent.Type, ID: parent.ID, Label: parent.Label}
+				return out
+			}
+		}
+	}
+	if kind, ok := activityParentKind[out.Type]; ok && joinedParentID.Valid {
+		out.Parent = &activitySubjectID{Type: kind, ID: joinedParentID.String()}
+	}
+	return out
 }

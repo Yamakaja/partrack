@@ -48,12 +48,6 @@ type dashboardOrder struct {
 	Status              string  `json:"status"`
 }
 
-type dashboardActivitySubject struct {
-	Type  string `json:"type"`
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
-
 // dashboardMilestones are the actions that earn a place on the dashboard: the
 // things a teammate would want to know happened. Everything else a team does is
 // still recorded and still readable in the activity feed — it just isn't news.
@@ -81,19 +75,19 @@ var dashboardMilestones = []string{
 // dashboardActivityItem mirrors the ListActivity item shape so the dashboard
 // widget and the side panel render through the same frontend component.
 type dashboardActivityItem struct {
-	ID                      string                    `json:"id"`
-	Action                  string                    `json:"action"`
-	Feed                    string                    `json:"feed"`
-	Source                  string                    `json:"source"`
-	ActorLabel              *string                   `json:"actor_label"`
-	Subject                 *dashboardActivitySubject `json:"subject"`
-	Summary                 *string                   `json:"summary"`
-	Payload                 json.RawMessage           `json:"payload,omitempty"`
-	CreatedAt               string                    `json:"created_at"`
-	PartManufacturer        *string                   `json:"part_manufacturer"`
-	PartImageURL            *string                   `json:"part_image_url"`
-	InventoryEntryID        *string                   `json:"inventory_entry_id"`
-	InventoryQuantityOnHand *int32                    `json:"inventory_quantity_on_hand"`
+	ID                      string           `json:"id"`
+	Action                  string           `json:"action"`
+	Feed                    string           `json:"feed"`
+	Source                  string           `json:"source"`
+	ActorLabel              *string          `json:"actor_label"`
+	Subject                 *activitySubject `json:"subject"`
+	Summary                 *string          `json:"summary"`
+	Payload                 json.RawMessage  `json:"payload,omitempty"`
+	CreatedAt               string           `json:"created_at"`
+	PartManufacturer        *string          `json:"part_manufacturer"`
+	PartImageURL            *string          `json:"part_image_url"`
+	InventoryEntryID        *string          `json:"inventory_entry_id"`
+	InventoryQuantityOnHand *int32           `json:"inventory_quantity_on_hand"`
 }
 
 type dashboardResponse struct {
@@ -236,13 +230,8 @@ func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 			Payload:    a.Payload,
 			CreatedAt:  a.CreatedAt.Time.UTC().Format(time.RFC3339Nano),
 		}
-		if a.SubjectID.Valid && a.SubjectType != nil {
-			item.Subject = &dashboardActivitySubject{
-				Type:  *a.SubjectType,
-				ID:    a.SubjectID.String(),
-				Label: derefStr(a.SubjectLabel),
-			}
-		}
+		item.Subject = buildActivitySubject(a.SubjectType, a.SubjectID, a.SubjectLabel,
+			a.Payload, a.SubjectRevisionProjectID)
 		activity = append(activity, item)
 	}
 

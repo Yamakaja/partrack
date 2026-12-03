@@ -4,6 +4,11 @@ export interface ActivitySubject {
   type: string;
   id: string;
   label: string;
+  /**
+   * Present for kinds whose route nests under another object — a revision's
+   * page lives under its project, so a revision subject carries the project.
+   */
+  parent?: { type: string; id: string; label?: string };
 }
 
 export interface ActivityEntry {
