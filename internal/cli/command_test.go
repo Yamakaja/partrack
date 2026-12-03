@@ -207,25 +207,7 @@ func setupApp(t *testing.T, srv *stubServer) *bytes.Buffer {
 	out := &bytes.Buffer{}
 	ap = &app{cfg: cfg, format: FormatPlain, out: out}
 	refCache = nil
-	searchFlags = struct {
-		mpn        string
-		category   string
-		pkg        string
-		params     []string
-		tolerance  float64
-		stock      []string
-		lifecycle  []string
-		scope      string
-		location   string
-		fields     []string
-		showParams []string
-		withParams bool
-		limit      int
-		offset     int
-		all        bool
-		sortBy     string
-		wide       bool
-	}{tolerance: defaultParamTolerancePct, limit: 50}
+	searchFlags = searchOptions{tolerance: defaultParamTolerancePct, limit: 50}
 	showFlags.only = nil
 	stockFlags.history = 0
 	t.Cleanup(func() { ap = nil; refCache = nil })
@@ -493,7 +475,7 @@ func TestFiltersListsValueVocabulary(t *testing.T) {
 		"mounting_type",
 		"Surface Mount, Through Hole",
 		"100 Ω .. 1 MΩ",
-		"pt search -c resistors",
+		"pt parts -c resistors",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("filters output is missing %q:\n%s", want, text)

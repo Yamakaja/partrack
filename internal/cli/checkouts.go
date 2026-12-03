@@ -19,9 +19,8 @@ type checkoutsListFlags struct {
 var checkoutListFlags checkoutsListFlags
 
 var checkoutsCmd = &cobra.Command{
-	Use:     "checkouts",
-	Aliases: []string{"checkout"},
-	Short:   "Ad-hoc withdrawals of stock",
+	Use:   "checkouts",
+	Short: "Ad-hoc withdrawals of stock",
 	Long: `A general checkout records parts taken out of stock without a build behind
 them — bench work, repairs, samples.
 

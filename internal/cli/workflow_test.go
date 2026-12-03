@@ -404,8 +404,8 @@ func TestOrdersListExpandsOpenStatus(t *testing.T) {
 	if got := q.Get("distributor_id"); got != "dist-1" {
 		t.Errorf("distributor_id = %q, want the resolved id dist-1", got)
 	}
-	if got := q.Get("status"); got != "shipped" {
-		// The stub records the last request, and `open` ends on shipped.
+	if got := q.Get("status"); got != "partially_received" {
+		// The stub records the last request, and `open` ends on partially_received.
 		t.Errorf("status = %q, want the last of the expanded set", got)
 	}
 	if !strings.Contains(out.String(), "WEB-4471") {

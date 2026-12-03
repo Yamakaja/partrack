@@ -1,6 +1,6 @@
 ---
 name: partrack
-description: Research the user's own electronics parts inventory (partrack) from the command line — what parts are on hand, where they are stored, their specs, datasheets, distributor listings and notes, parametric search of the catalog, plus the workflow around it: projects and their BOM revisions, stock checks for a build, the cart, orders, builds and checkouts. Use when asked what is in stock, whether a design can be built from inventory, what is on order, what a build is waiting for, where a part lives, or for the specs of a part the user already owns.
+description: Research the user's own electronics parts inventory (partrack) from the command line — what parts are on hand, where they are stored, their specs, datasheets, distributor listings and notes, parametric search of the catalog, plus the workflow around it: projects and their BOM revisions, stock checks for a build, the cart, orders, builds and checkouts — and, when asked, operating that workflow (creating projects, importing and resolving BOMs, planning and assembling builds, converting the cart, receiving orders, checking out and adjusting stock, moving parts). Use when asked what is in stock, whether a design can be built from inventory, what is on order, what a build is waiting for, where a part lives, for the specs of a part the user already owns, or to carry out one of those workflow steps.
 ---
 
 # Parts inventory research (`pt`)
@@ -11,11 +11,16 @@ already have. For sourcing parts they do **not** have, that is a distributor
 catalog question — the DigiKey research skill (`dks`) covers it, and the two
 are complements.
 
-`pt` reads; it does not write. It cannot check parts out, adjust stock, add to
-the cart or import a BOM. It *can* read a BOM file locally and tell you what the
-import will make of it — see **Cross-checking a BOM** below — and it can read
-everything the server already holds: the catalog and stock room, projects and
-their imported BOM revisions, the cart, orders, builds and checkouts.
+`pt` reads everything the server holds — the catalog and stock room, projects
+and their BOM revisions, the cart, orders, builds and checkouts — and it can
+also **change** it: import a BOM, resolve lines, plan and assemble builds,
+convert the cart, receive orders, check parts out and adjust stock. It can also
+read a BOM file locally and tell you what the import will make of it — see
+**Cross-checking a BOM** below.
+
+**Write only what the user asked for.** A research question is answered with
+reads; never "fix" stock, resolve a line or tidy the cart on your own
+initiative. See **Making changes** for the safety rules.
 
 ## Credentials
 
@@ -31,8 +36,9 @@ than trying to work around it.
   and is not a stable interface.
 - stdout is data only; warnings and notices go to stderr. **Read stderr** — it
   is where `pt` tells you a filter did not mean what you probably wanted.
-- Exit codes: `0` ok · `1` error · `2` usage · `3` auth · `4` not found ·
-  `5` ambiguous · `6` network.
+- Exit codes: `0` ok · `1` error (a 409 state conflict lands here) · `2` usage
+  · `3` auth · `4` not found · `5` ambiguous · `6` network · `7` a destructive
+  write refused for want of `--yes` (nothing was sent).
 - Exit 5 means the reference matched several parts, and they are listed. Pick
   one deliberately — never retry with a guess.
 - `--team` selects the team when the user belongs to more than one.
@@ -52,7 +58,7 @@ the most common way to get a confidently empty result.
 pt categories resistor                      # 1. find the category
 pt filters chip-resistor-surface-mount      # 2. see the filterable slugs AND
                                             #    the values your catalog holds
-pt search -c chip-resistor-surface-mount --param resistance=10k --param tolerance=1%
+pt parts -c chip-resistor-surface-mount --param resistance=10k --param tolerance=1%
 ```
 
 `pt filters` is the important one: it prints each parameter's slug, unit and
@@ -60,9 +66,18 @@ value type, plus **what your catalog actually contains** — enum vocabularies
 verbatim and numeric spans. Enum matching is exact string equality server-side,
 so copy those strings character for character.
 
-The free-text query is a plain substring match over MPN, description,
-manufacturer and aliases. It is **not** value-aware: `pt search "10k 0402"`
-finds nothing useful. Values belong in `--param`, package in `--package`.
+For everyday values the free text is enough, because `pt parts` (alias
+`pt search`) is **value-aware**: `pt parts 10k 0402 1%` reads as
+resistance=10k, tolerance=1%, package 0402, in Resistors; `pt parts 100n 50V
+X7R 0603` as a capacitor search. The reading is echoed on stderr (and as
+`read_as` in JSON) — **check it**, since a misread value is a filter, not a
+miss. `--literal` turns the reading off. Words left as text match word by word
+over MPN, description, manufacturer, package and aliases. `--in-stock` keeps
+only what the team holds. Reach for `--param` (above) for ranges, enum values
+and anything a single word cannot say.
+
+For "where is anything called X", `pt find <text>` searches parts, projects,
+revisions, orders, builds and storage locations at once.
 
 ## Addressing an object
 
@@ -78,10 +93,17 @@ an id prefix.
 **`@N` belongs to the kind of the last listing.** After `pt orders list`, `@1`
 is an order and `pt show @1` fails with exit 2 rather than fetching some
 unrelated part. Two commands deliberately leave `@N` on parts, because their
-rows *are* parts: `pt cart show` and `pt bom show`.
+rows *are* parts: `pt cart show` and `pt bom show` (and `pt bom stock`). The
+same `@N` names the *row* to commands that take one: `pt bom resolve @3 …`
+acts on BOM line 3, `pt cart set @2 -q 50` on cart item 2. `pt find` numbers
+rows across kinds and each `@N` keeps its own kind.
+
+A BOM line can also be named by designator (`R12`), in the revision the last
+BOM command used unless `-P/--project` and `--revision` say otherwise. An order
+line is named by SKU or MPN; a storage location by its label.
 
 ```sh
-pt search -c Resistors --param resistance=10k
+pt parts 10k 0402
 pt show @2
 pt stock @2 --history
 ```
@@ -140,7 +162,7 @@ excludes them); the command names them at the bottom instead.
 
 ```sh
 # What do we have in stock, and where?
-pt search STM32 --stock in
+pt parts STM32 --in-stock
 pt where STM32F103C8T6
 pt where --location "Drawer A"          # contents, including sub-locations
 pt where                                # the whole storage tree
@@ -150,7 +172,7 @@ pt --format json stock @1 | jq '.quantity_free'
 pt stock @1 --history=20               # the ledger behind the number
 
 # What is running low?
-pt search --stock low --fields mpn,stock,min,reorder,loc --sort stock
+pt parts --stock low --fields mpn,stock,min,reorder,loc --sort stock
 
 # Everything about one part
 pt show @1                              # or --only params,listings
@@ -169,7 +191,7 @@ no inventory entry at all**, which is a different claim from holding zero. Do
 not report the two alike:
 
 ```sh
-pt --format json search --fields mpn,stock | jq -r '.items[]
+pt --format json parts --fields mpn,stock | jq -r '.items[]
   | select(.stock == null) | .mpn'      # not tracked — not "out of stock"
 ```
 
@@ -228,10 +250,75 @@ healthy stock and still be unusable because a pending build has it reserved.
 applied. An item with no listing at all cannot be ordered, and `pt` says so
 under the table — do not silently treat it as free.
 
-Two order endpoints are not exposed because they are not reads: exporting an
-order mutates it, and `pt orders show --distributor-status` calls the
-distributor and caches the result. Do not reach for the latter unless the user
-asked for live distributor state.
+`pt orders show --distributor-status` calls the distributor and caches the
+result onto the order. Do not reach for it unless the user asked for live
+distributor state.
+
+## Making changes
+
+The rules every write follows, and what they mean for you:
+
+- **Flags only, no prompts** — every write runs unattended.
+- **`--yes` guards the irreversible**: cancelling a build or order, removing
+  cart items or substitutes, clearing the cart, converting it, assembling a
+  build, exporting an order, deleting a location. Without it, `pt` prints what
+  it *would* do and exits **7**, having sent nothing. **Pass `--yes` only when
+  the user has confirmed that specific action.** The exit-7 message is a good
+  thing to show them when asking.
+- **`--dry-run`** previews `pt bom import` and `pt bom accept --fuzzy`. Use it
+  first and report back before the real run.
+- **Writes print the result** — the build, the order, the stock figures — so you
+  rarely need a follow-up read. Notes on what happened are on stderr.
+- Writes need the **member** role; cart and order writes need **purchaser**.
+  Exit 3 on a write when reads work means the role is missing.
+
+```sh
+# Project and BOM
+pt projects new "Power Supply v3" --desc "48V → 5V/3A"
+pt bom import @1 board.csv --dry-run          # check the column mapping first
+pt bom import @1 board.csv                    # waits for resolution, prints the revision
+pt bom show @1 --unresolved
+pt bom candidates C7                          # parts that fit the line's spec
+pt bom resolve C7 @2                          # …pick one
+pt bom resolve R12 --create-generic           # or make the generic part the value describes
+pt bom import-part U3 --listing DigiKey:296-1395-5-ND
+pt bom accept --fuzzy --dry-run
+pt bom ignore J4                              # e.g. a connector fitted by hand
+pt bom subs add U1 LM2904DR
+
+# Build → cart → orders → receive → assemble
+pt builds new "Power Supply v3" -q 10 --submit   # reserves stock; shortfall into the cart
+pt cart convert --distributor DigiKey --yes      # one distributor's draft order, now @1
+pt orders export @1 --yes -o digikey.csv         # moves it to exported
+pt orders placed @1 --ref 81234567
+pt orders receive 81234567                       # all outstanding; --line SKU=N for part of it
+pt builds assemble "Power Supply v3" --yes       # deducts what the build consumes
+
+# Stock
+pt checkout LM358DR 2 --reason "repair #41"      # an ad-hoc withdrawal, recorded as a checkout
+pt stock add RC0402FR-0710KL 500 --reason "reel from the lab"
+pt stock set LM358DR 37 --reason stocktake       # adjusts by the difference
+pt stock set LM358DR --location "Drawer A" --min 10 --reorder 50
+pt where mv LM358DR LM2904DR "Drawer B"
+pt locations new "Drawer C" --parent "Cabinet 1"
+```
+
+Worth knowing:
+
+- **`pt bom import` layers the column mapping**: auto-mapped headers, then the
+  mapping the project remembers from its last import (web or `pt`), then
+  `--map`. It writes the mapping back, so the next import starts from it.
+  Warnings never block; a file with no designator or quantity column refuses
+  unless `--force`. A wait that times out is a note: the import continues
+  server-side.
+- **Converting part of the cart keeps the build pending.** `--distributor`
+  converts one distributor's items; the build becomes `ordered` once the last of
+  its shortfall is converted. Its draft orders already count as supply.
+- **Receiving goes to waiting builds first**; a build whose parts have all
+  arrived becomes `ready`, and only then can it be assembled.
+- **`pt checkout` fails as a whole** if any part is short, changing nothing.
+  Taking stock that a build reserved is allowed, with a warning on stderr; pass
+  that warning on.
 
 ## Cross-checking a BOM before it is imported
 
@@ -312,21 +399,21 @@ against the catalog as it stands: parts created during the import can change wha
 later lines match. So report "N of M lines resolve on this forecast", never "your
 BOM will import cleanly".
 
-The import itself is still done in the web UI; `pt` cannot post a revision yet.
+When the forecast looks right, `pt bom import` posts it (see **Making
+changes**); the same file reads the same way in both commands.
 
 ## Limits worth stating rather than working around
 
-- **No writes.** Checkouts, deposits, cart operations and BOM import are not
-  implemented. Direct the user to the web UI for those. (`pt bom check` is a
-  local read of a file, not a write to partrack.)
-- **No "where used".** Nothing answers "which projects consume this part"; the
-  server has no such query. You can get close from the other side: `pt stock
-  <part>` lists the builds reserving it, and `pt bom show <project>` lists what
-  one project consumes.
+- **No part editing, lists or "where used" in `pt` yet.** Editing a part's
+  MPN, parameters or aliases, the team's part lists, and "which projects use
+  this part" exist in the web UI but have no command. You can get close to
+  "where used" from the other side: `pt stock <part>` lists the builds
+  reserving it, and `pt bom show <project>` lists what one project consumes.
 - **Distributor stock and price are not in search results.** They cost one
   call per part, so they appear in `pt show`, not `pt search`.
-- **Substitutes, distributor configs, the dashboard and the activity log have
-  no commands yet.** If the question needs one of those, say so rather than
+- **Distributor configs, the dashboard and the activity log have no commands
+  yet.** If the question needs one of those, say so rather than
   approximating it from what is available.
-- **Reading the cart needs the purchaser role.** Exit 3 on `pt cart show` when
-  everything else works means the user is a viewer, not that auth is broken.
+- **Changing the cart or orders needs the purchaser role.** Exit 3 on
+  `pt cart add` or `pt orders receive` when reads work means the user is a
+  member or viewer, not that auth is broken.

@@ -146,7 +146,10 @@ func (a *app) resolveResultRef(ref, kind string) (string, error) {
 		return "", exitErrf(ExitUsage, "bad reference %q: expected @1, @2, … from the last listing", ref)
 	}
 	s := a.loadState()
-	if len(s.Results) > 0 && s.ResultKind != kind {
+	if s.ResultKind == kindMixed && n <= len(s.Results) && s.Results[n-1].Kind != kind {
+		return "", exitErrf(ExitUsage, "%s in the last listing is a %s, not a %s", ref, s.Results[n-1].Kind, kind)
+	}
+	if len(s.Results) > 0 && s.ResultKind != kind && s.ResultKind != kindMixed {
 		return "", exitErrf(ExitUsage,
 			"the last listing was %ss, so %s is not a %s — run `%s` first",
 			s.ResultKind, ref, kind, listCommandFor(kind))
@@ -287,9 +290,11 @@ func ambiguousIdents(ref string, idents []Ref) error {
 func listCommandFor(kind string) string {
 	switch kind {
 	case kindPart:
-		return "pt search"
+		return "pt parts"
 	case kindProject, kindOrder, kindBuild, kindCheckout:
 		return "pt " + kind + "s list"
+	case kindLocation, kindMixed:
+		return "pt find <text>"
 	default:
 		return ""
 	}

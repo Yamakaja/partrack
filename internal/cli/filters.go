@@ -157,7 +157,7 @@ func runFilters(ctx context.Context, ref string) error {
 			strings.Join(slugs, ", "))
 	}
 
-	fmt.Fprintf(ap.out, "\nFilter with: pt search -c %s --param <slug>=<value>\n", category.Slug)
+	fmt.Fprintf(ap.out, "\nFilter with: pt parts -c %s --param <slug>=<value>\n", category.Slug)
 	return nil
 }
 

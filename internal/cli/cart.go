@@ -180,12 +180,13 @@ func runCartShow(ctx context.Context) error {
 	}
 
 	// Cart rows address parts: `pt show @2` after `pt cart show` is the useful
-	// follow-up, and there is no `pt cart show <item>` to want an item id for.
+	// follow-up. Each row also keeps its item id, for `pt cart set @2`.
 	refs := make([]Ref, len(cart.Items))
 	for i, it := range cart.Items {
 		refs[i] = identOf(it.PartID, it.PartMpn, it.PartManufacturer)
+		refs[i].Row = it.ID
 	}
-	ap.saveResults(teamID, kindPart, refs)
+	ap.saveRows(teamID, kindPart, rowCartItem, nil, refs)
 
 	if ap.format == FormatJSON {
 		rows := make([]map[string]any, len(cart.Items))

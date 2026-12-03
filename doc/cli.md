@@ -1,9 +1,11 @@
 # `pt` — the partrack command-line client
 
-`pt` queries your partrack instance from a terminal: parametric part search,
+`pt` drives your partrack instance from a terminal: parametric part search,
 stock levels and locations, distributor listings, notes and datasheets, and the
-workflow around them — projects and their BOM revisions, the cart, orders,
-builds and checkouts. It is built for non-interactive use — plain column-aligned
+whole workflow around them — create a project, import its BOM, resolve the
+lines, plan and submit a build, convert the cart into orders, receive them,
+assemble, and check parts out. It is built for non-interactive use — every
+input is a flag or an argument and nothing ever prompts, plain column-aligned
 text by default, `--format json` for anything that gets parsed, data on stdout
 and diagnostics on stderr.
 
@@ -87,7 +89,7 @@ substring match that resolves to exactly one part reports which one it chose, on
 stderr.
 
 ```sh
-pt search -c Resistors --param resistance=10k
+pt parts 10k 0402
 pt show @2
 pt stock RC0402FR-0710KL
 ```
@@ -101,6 +103,14 @@ matched against whatever identifies that kind:
 | order | the external reference, then the distributor name |
 | build | the project name or the BOM revision label |
 | checkout | nothing — a checkout has no name, so use `@N` or an id prefix |
+| storage location | the label, exactly, then as a substring |
+| BOM line | a designator (`R12`), or a line id prefix |
+| cart item | the part in the cart, by any part form above |
+| order line | the SKU, then the part's MPN, or a line id prefix |
+
+A BOM line is looked up in a revision: the one named by `-P/--project` and
+`--revision`, else the revision the last BOM command (`bom show`, `bom stock`,
+`bom import`) worked on, else the project's active one.
 
 **`@N` is scoped to the kind of the last listing.** After `pt orders list`, `@1`
 is an order; asking `pt show @1` for a part then fails with a usage error naming
@@ -115,7 +125,13 @@ pt show @1                 # exits 2: the last listing was orders
 
 `pt cart show` and `pt bom show` are the exceptions that prove the rule: their
 rows *are* parts, so they leave `@N` addressing parts — `pt show @2` on a cart
-row is the useful next step.
+row is the useful next step. The same `@N` also names the **row** to the
+commands that take one: after `pt bom show`, `pt bom resolve @3 …` acts on line
+3, and after `pt cart show`, `pt cart set @2 -q 50` on cart item 2.
+
+`pt find` numbers its rows across every kind it found, and each `@N` keeps its
+own kind: `pt show @1` on a part row, `pt orders show @5` on an order row. A
+command asked for the wrong kind exits 2, as above.
 
 ## Commands
 
@@ -123,12 +139,13 @@ row is the useful next step.
 
 | Command | Purpose |
 |---|---|
-| `pt search [query]` | search the catalog and your inventory |
+| `pt parts [text…]` | search the catalog — value-aware (`pt parts 10k 0402`); alias `pt search` |
 | `pt filters <category>` | the parameters carried by parts in a category, with the values in your catalog |
 | `pt categories [query]` | browse the category tree with your part counts |
 | `pt show <part>` | full dossier: identity, inventory, parameters, listings, note, reservations |
 | `pt stock <part>` | on-hand vs reserved vs free, thresholds, location, ledger |
 | `pt where [part]` | locate a part, list a location's contents, or print the storage tree |
+| `pt find <text>` | one search across parts, projects, revisions, orders, builds and locations |
 
 **The workflow: BOM → shortfall → cart → order → build**
 
@@ -143,6 +160,31 @@ row is the useful next step.
 | `pt builds list` / `pipeline` / `show <build>` | assembly runs and the stock they reserve |
 | `pt checkouts list` / `show <checkout>` | ad-hoc withdrawals and the ledger entries they made |
 
+**Changing things** (see [Writing](#writing) for the rules)
+
+| Command | Purpose |
+|---|---|
+| `pt projects new` / `set` / `archive` | create a project; rename it, change its description, source URL or status |
+| `pt bom import <project> <file>` | import a BOM file as a new revision and wait for it to resolve |
+| `pt bom activate <project> <rev>` | make a revision the active one |
+| `pt bom resolve <line> <part>` / `--create-generic` | choose the part a line resolves to |
+| `pt bom candidates <line>` | catalog parts that satisfy a line's parametric spec |
+| `pt bom ignore` / `unignore <line>` | leave a line out of stock checks, builds and the cart |
+| `pt bom accept --fuzzy` | accept every fuzzy MPN match in a revision |
+| `pt bom import-part <line> --listing dist:SKU` | import a part from a distributor and resolve the line to it |
+| `pt bom subs <line>` / `add` / `rm` / `order` / `copy` | a line's approved substitutes |
+| `pt builds new <project> -q N [--submit]` | plan a build; `--submit` reserves stock and fills the cart |
+| `pt builds set` / `exclude` / `override` / `submit` | adjust a draft build, then submit it |
+| `pt builds assemble <build> --yes` / `cancel --yes` | record the build assembled (deducts stock), or cancel it |
+| `pt cart add` / `set` / `rm` / `clear` / `low-stock` / `refresh` | edit the cart |
+| `pt cart convert [--distributor X] --yes` | turn the cart into draft orders, one per distributor |
+| `pt orders edit` / `export` / `placed` / `receive` / `cancel` | take an order from draft to received |
+| `pt stock add` / `remove <part> N` | write a stock adjustment |
+| `pt stock set <part> [N] [--location --min --reorder]` | set the count after a stocktake, or the location and thresholds |
+| `pt checkout <part> N [<part> N…]` | withdraw parts for use outside a build |
+| `pt where mv <part>… <location>` | move parts to a storage location |
+| `pt locations [tree]` / `new` / `rename` / `rm` | manage the storage tree |
+
 **Everything else**
 
 | Command | Purpose |
@@ -154,24 +196,57 @@ Most list commands share `--fields`, `--limit`, `--offset` and `--format json`;
 `pt <noun> list --help` names the columns that noun offers.
 
 Two flags take an **optional** value and so require it attached:
-`--history=20` (`pt stock`) and `--params=tolerance,power` (`pt search`).
+`--history=20` (`pt stock`) and `--params=tolerance,power` (`pt parts`).
 Bare `--history` / `--params` use their defaults; detached, the value is left
 behind as a stray argument and the command exits 2 saying so.
 
-Everything here, the cart included, needs only the **viewer** role. A role you
-do not hold comes back as exit **3**.
+Reading anything, the cart included, needs only the **viewer** role. Writes need
+**member**, except cart and order writes (`pt cart add…convert`, `pt orders
+edit…cancel`, receiving included), which need **purchaser**. A role you do not
+hold comes back as exit **3**.
 
 ### Searching
 
-The free-text query is a **substring match** over MPN, description, manufacturer
-and aliases — it is *not* value-aware. `pt search "10k 0402"` will not work;
-that is a parametric query:
+`pt parts [text…]` searches the **whole catalog**; `--in-stock` (the same as
+`--stock in`) keeps only what you hold. `pt search` is an alias.
+
+Free text is **value-aware**. Each word is read before it is searched for: a
+word with a unit becomes a parameter filter, the unit implies the category, and
+a chip size or package family becomes the package.
 
 ```sh
-pt search -c Resistors --param resistance=10k --param tolerance=1% --package 0402
-pt search -c Capacitors --param capacitance=100n..1u --package 0603
-pt search STM32 --stock in
-pt search --stock low --fields mpn,stock,min,loc --sort stock
+pt parts 10k 0402 1%              # resistance=10k tolerance=1% package 0402, in Resistors
+pt parts 100n 50V X7R 0603        # capacitance, voltage_rating, dielectric — Capacitors
+pt parts 10uH 2A                  # inductance, current_rating — Inductors
+pt parts STM32 --in-stock         # no value: matched as text
+pt parts -c "Ferrite Beads" 600 0603   # with -c, a bare number is the category's own value
+```
+
+| Word | Read as |
+|---|---|
+| `10k` `4k7` `0R22` `100R` `47Ω` `10kohm` | resistance → Resistors |
+| `100n` `22p` `10uF` `1nF` | capacitance → Capacitors |
+| `10uH` `4.7mH` | inductance → Inductors |
+| `X7R` `C0G` `NP0` … | dielectric → Capacitors |
+| `1%` `25V` `2A` `1/4W` `16MHz` | tolerance, voltage_rating, current_rating, power_rating, frequency |
+| `0402` `0805` … `SOT-23` `SOIC-8` | the package (also matches the canonical package) |
+| anything else | text |
+
+The reading is always echoed on stderr (and as `read_as` in JSON), so a misread
+is visible rather than an empty result; `--literal` turns it off. Two words that
+imply different categories (`10k 100nF`), or two values for one parameter, are a
+usage error — use `--param slug=LOW..HIGH` for a range. Under `-c`, a unitless
+magnitude (`600`, `1k`) reads as that category's value parameter, and a word
+with a unit still names its own parameter but implies nothing.
+
+Words left as text are matched **word by word**: each must appear somewhere in
+the MPN, description, manufacturer, package or an alias, in any order.
+
+`--param` takes the full grammar when a word is not enough:
+
+```sh
+pt parts -c Capacitors --param capacitance=100n..1u --package 0603
+pt parts --stock low --fields mpn,stock,min,loc --sort stock
 ```
 
 Other filters: `--mpn` (exact), `--scope global|team`, `--lifecycle`,
@@ -409,7 +484,7 @@ pt checkouts list
 ```
 
 `--status open` on `pt orders list` is not a server-side value: it expands to
-`draft,exported,submitted,confirmed,shipped`, one request each, merged and
+`draft,exported,submitted,placed,partially_received`, one request each, merged and
 re-sorted newest-first.
 
 `pt cart show` marks each listing `auto` or `by hand`. An `auto` listing was
@@ -422,10 +497,9 @@ nothing.
 `pt builds show --preview` is opt-in because the endpoint behind it costs the
 server a query per BOM line.
 
-Two order endpoints are deliberately **not** wired up. `GET …/orders/{id}/export`
-transitions the order to `exported` — that is a write, and belongs with the write
-commands. `GET …/orders/{id}/distributor-status` calls the distributor and caches
-the result onto the order, so it sits behind an explicit
+`GET …/orders/{id}/export` transitions the order to `exported`, so it is a
+write: `pt orders export --yes`. `GET …/orders/{id}/distributor-status` calls the
+distributor and caches the result onto the order, so it sits behind an explicit
 `pt orders show --distributor-status`.
 
 ### Columns
@@ -434,11 +508,11 @@ the result onto the order, so it sits behind an explicit
 command has one; `pt <noun> list --help` names its columns, and an unknown field
 exits 2 listing the ones that exist.
 
-For `pt search` the default is `mpn,mfr,desc,pkg,stock,loc,status`, and the
+For `pt parts` the default is `mpn,mfr,desc,pkg,stock,loc,status`, and the
 available set is `id, uuid, mpn, mfr, desc, category, pkg, status, scope, stock,
 min, reorder, loc, tracked`.
 
-`--wide` (`pt search`) stops the description column being truncated.
+`--wide` (`pt parts`) stops the description column being truncated.
 
 `--params` adds parameter columns — bare for every parameter in the result set,
 or `--params=tolerance,power` for a subset. It **requires `--category`**, because
@@ -458,7 +532,7 @@ Values are JSON-native: quantities are numbers, `tracked` is a boolean, and
 anything absent is `null` — never the `—` placeholder used for display.
 
 ```sh
-pt --format json search --fields mpn,stock,loc | jq '.items[] | select(.stock == null) | .mpn'
+pt --format json parts --fields mpn,stock,loc | jq '.items[] | select(.stock == null) | .mpn'
 pt --format json show @1 | jq '.part.listings[] | {distributor_name, stock_available, unit_price}'
 pt --format json stock @1 | jq '.quantity_free'
 pt --format json bom stock @1 --quantity 10 | jq '.items[] | select(.shortfall > 0) | .resolved_part_mpn'
@@ -466,6 +540,98 @@ pt --format json cart show | jq '[.items[].line] | add'
 pt --format json orders list --status open | jq '.items[] | {ref, status, total}'
 pt --format json builds show @1 | jq '.build.allocations[] | {part_mpn, quantity_reserved}'
 ```
+
+## Writing
+
+Every write follows the same rules:
+
+- **Flags, never prompts.** Every input is an argument or a flag, so a script
+  or an agent can drive `pt` unattended.
+- **`--yes` guards what cannot be taken back.** Cancelling (builds, orders),
+  clearing or removing (cart items, substitutes, locations), converting the
+  cart, assembling a build and exporting an order refuse without `--yes`. They
+  print what they *would* have done and exit **7**, having sent nothing.
+- **`--dry-run` previews** where there is something to preview: `pt bom import`
+  shows the revision it would post, `pt bom accept --fuzzy` lists the lines it
+  would accept.
+- **Writes print the result.** Each write prints the object it changed, as the
+  matching `show` would: the build after `builds submit`, the order after
+  `orders receive`, the stock figures after `stock add`. With `--format json`
+  that is the object itself. Notes on what happened go to stderr.
+- **A conflict exits 1.** The server's 409s — a stale state, an order not
+  receivable, nothing to convert — exit **1** with the server's message, not a
+  usage code.
+
+### The lifecycle
+
+```sh
+pt projects new "Power Supply v3" --desc "48V → 5V/3A"
+pt bom import @1 board.csv                     # becomes the active revision
+pt bom show @1 --unresolved
+pt bom resolve C7 GRM155R71C104KA88D           # by designator, in that revision
+pt bom resolve R12 --create-generic            # the value + footprint as a generic part
+pt bom import-part U3 --listing DigiKey:296-1395-5-ND
+pt bom accept --fuzzy --dry-run
+pt bom stock @1 -q 10 --short
+
+pt builds new "Power Supply v3" -q 10 --submit # reserves stock, shortfall into the cart
+pt cart show
+pt cart convert --distributor DigiKey --yes    # one distributor's draft order; @1 is it
+pt orders export @1 --yes -o digikey.csv
+pt orders placed @1 --ref 81234567
+pt orders receive 81234567                     # everything outstanding, in one call
+pt builds assemble "Power Supply v3" --yes     # deducts the build's parts
+
+pt checkout LM358DR 2 --reason "repair #41"
+pt stock set LM358DR 37 --reason stocktake
+pt where mv LM358DR LM2904DR "Drawer B"
+```
+
+### Importing a BOM
+
+`pt bom import <project> <file>` parses the file exactly as `pt bom check` does,
+then posts it as a new revision. Column roles are decided in three layers: the
+header names are auto-mapped, then the mapping the project remembers from its
+last import (from the web wizard or from `pt`) is applied by exact header name,
+then `--map <header|number>=<role>` overrides both. The mapping used is written
+back to the project in the web wizard's shape, so the next import — from either
+side — starts from it.
+
+Warnings never block. A file with no designator or no quantity column imports
+nothing, so it refuses unless `--force`. The label defaults to the next `rev-N`;
+the revision becomes active unless `--no-activate`. The command waits, with a
+progress line on a terminal, until every line has resolved or been handed to a
+distributor lookup (`--timeout`, default 2m; `--no-wait` returns at once), then
+prints the revision as `pt bom show` would. A timeout is a note, not an error:
+the import carries on server-side.
+
+### Builds and the cart
+
+`pt builds new -q N --submit` creates and submits in one step. Submitting can
+briefly race the server computing substitute selections; `pt` waits that out
+(`--timeout`), and refreshes stale selections once before giving up.
+
+`pt cart convert` converts everything by default. `--distributor X` converts
+only items sourced from X. A build whose shortfall is still partly in the cart
+stays **pending**, and its draft orders already count as supply. It becomes
+**ordered** when the last of its shortfall is converted. The new orders become
+the `@N` set, so `pt orders placed @1` follows naturally.
+
+### Orders
+
+`pt orders receive <order>` books everything outstanding in one transaction;
+`--line <line>=<qty>` (repeatable) receives part of a delivery. Received parts
+go to the builds waiting on them first, and a build whose parts have all arrived
+becomes **ready**. Parts with no inventory entry get one.
+
+### Stock
+
+`pt stock add|remove <part> N` writes a ledger adjustment. `pt stock set <part> N`
+writes whatever adjustment brings the count to N. `pt stock set` also takes
+`--location` (`none` clears), `--min` and `--reorder` (`none` clears either). A
+part with no inventory entry gets one first. `pt checkout` records a withdrawal
+as a checkout rather than a bare adjustment. It fails, changing nothing, if any
+part is short. A warning on stderr flags dipping into stock reserved for a build.
 
 ## Caching
 
@@ -497,21 +663,23 @@ range parameters comparing only the lower bound). Symlink it into
 | 4 | not found — no such part, category, location, or `@N` out of range |
 | 5 | ambiguous — the reference matched several objects; candidates are listed |
 | 6 | network — the server could not be reached |
+| 7 | confirmation needed — a destructive write was run without `--yes`; nothing was sent |
+
+A 409 from the server (a state conflict) exits **1**.
 
 ## Known limits
 
-- **Writes are not implemented yet.** Checkouts, deposits, cart operations and
-  `pt bom import` are the next increment. This is a matter of what has been
-  built, not a design constraint: the client speaks every verb, and
-  `pt bom check` already produces the exact payload an import would post.
-- **No "where used".** Nothing answers "which projects consume this part", so
-  `pt` cannot either. That needs a server-side query first. `pt stock <part>`
-  gets close from the other direction: it lists the builds reserving it.
+- **No part editing, lists or "where used" yet.** The server now has the
+  endpoints (`PATCH /parts/{id}`, `GET /parts/{id}/history`,
+  `/collections`, `GET /teams/{t}/parts/{p}/usage`), but `pt part set|param|
+  alias|history`, `pt lists` and `pt used-by` are not built. `pt stock <part>`
+  gets close to "where used" from the other direction: it lists the builds
+  reserving the part.
 - **Distributor stock and price are not in the search response.** Your own
   inventory rides along free with `GET /parts`; distributor availability costs
-  one call per part, so it appears in `pt show`, not in `pt search`.
-- **Substitutes, distributor configs, the dashboard and the activity log have no
-  commands.** They are read-only surfaces `pt` simply has not reached yet.
+  one call per part, so it appears in `pt show`, not in `pt parts`.
+- **Distributor configs, the dashboard and the activity log have no commands.**
+  They are surfaces `pt` simply has not reached yet.
 - **`pt orders list --status` costs one request per status.** The endpoint takes
   a single status, so `--status open` — five statuses — is five requests, and its
   reported total is their sum rather than a de-duplicated count.

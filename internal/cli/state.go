@@ -25,6 +25,23 @@ type State struct {
 	ResultKind string `json:"result_kind"`
 	Results    []Ref  `json:"results"`
 	Recent     []Ref  `json:"recent"`
+
+	// RowKind names what each result row itself is, when that differs from what
+	// @N shows: `pt bom show` rows address parts for `pt show @3`, but are BOM
+	// lines for `pt bom resolve @3`. Each Ref then carries the row's own id.
+	RowKind string `json:"row_kind,omitempty"`
+
+	// BOM is the project and revision the last BOM command worked on, so a
+	// line can be named by its designator without repeating them.
+	BOM *bomContext `json:"bom,omitempty"`
+}
+
+// bomContext is the project and revision a BOM line belongs to.
+type bomContext struct {
+	ProjectID     string `json:"project_id"`
+	ProjectName   string `json:"project_name"`
+	RevisionID    string `json:"revision_id"`
+	RevisionLabel string `json:"revision_label"`
 }
 
 // Object kinds that can be addressed by @N or by id prefix.
@@ -34,6 +51,15 @@ const (
 	kindOrder    = "order"
 	kindBuild    = "build"
 	kindCheckout = "checkout"
+	kindLocation = "location"
+
+	// kindMixed marks a result set whose rows are of different kinds
+	// (`pt find`); each Ref then carries its own kind.
+	kindMixed = "mixed"
+
+	// Row kinds: what a result row is when it is not the object @N shows.
+	rowBOMLine  = "bom_line"
+	rowCartItem = "cart_item"
 )
 
 // Ref is the identity subset needed to address an object again later.
@@ -43,6 +69,9 @@ type Ref struct {
 	Label string `json:"label"`
 	// Manufacturer disambiguates parts, whose MPNs collide across makers.
 	Manufacturer string `json:"manufacturer,omitempty"`
+	// Row is the id of the listed row itself (a BOM line, a cart item) when the
+	// row stands for a part; see State.RowKind.
+	Row string `json:"row,omitempty"`
 }
 
 // UnmarshalJSON accepts the pre-kind state file, which stored parts as
@@ -55,6 +84,7 @@ func (r *Ref) UnmarshalJSON(data []byte) error {
 		Label        string `json:"label"`
 		Mpn          string `json:"mpn"`
 		Manufacturer string `json:"manufacturer"`
+		Row          string `json:"row"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -69,6 +99,7 @@ func (r *Ref) UnmarshalJSON(data []byte) error {
 		r.Label = raw.Mpn
 	}
 	r.Manufacturer = raw.Manufacturer
+	r.Row = raw.Row
 	return nil
 }
 
@@ -100,6 +131,12 @@ func (a *app) loadState() *State {
 // into the recent roll. Failures are non-fatal — losing @N addressing must never
 // fail a listing that already printed its answer.
 func (a *app) saveResults(teamID, kind string, refs []Ref) {
+	a.saveRows(teamID, kind, "", nil, refs)
+}
+
+// saveRows is saveResults for a listing whose rows are themselves addressable
+// (rowKind) and, for BOM lines, belong to a project revision (bom).
+func (a *app) saveRows(teamID, kind, rowKind string, bom *bomContext, refs []Ref) {
 	for i := range refs {
 		if refs[i].Kind == "" {
 			refs[i].Kind = kind
@@ -112,6 +149,10 @@ func (a *app) saveResults(teamID, kind string, refs []Ref) {
 	s.SavedAt = time.Now().UTC()
 	s.ResultKind = kind
 	s.Results = refs
+	s.RowKind = rowKind
+	if bom != nil {
+		s.BOM = bom
+	}
 
 	// Prepend the new rows, then de-duplicate by id keeping first (newest) wins.
 	merged := make([]Ref, 0, len(refs)+len(s.Recent))
@@ -153,6 +194,18 @@ func (a *app) remember(teamID string, r Ref) {
 	if len(s.Recent) > maxRecent {
 		s.Recent = s.Recent[:maxRecent]
 	}
+	a.writeState(s)
+}
+
+// setBOMContext records the project and revision a BOM command worked on,
+// without disturbing the @N set.
+func (a *app) setBOMContext(teamID string, bom bomContext) {
+	s := a.loadState()
+	s.URL = a.cfg.URL
+	if s.TeamID == "" {
+		s.TeamID = teamID
+	}
+	s.BOM = &bom
 	a.writeState(s)
 }
 

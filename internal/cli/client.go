@@ -35,9 +35,10 @@ func (e *APIError) exitCode() int {
 		return ExitAuth
 	case http.StatusNotFound:
 		return ExitNotFound
-	case http.StatusConflict:
-		return ExitAmbiguous
 	default:
+		// 409 and 422 are state conflicts on a write (an order not yet placed,
+		// stock that would go negative), not an ambiguous reference: the
+		// server's code in the message says which.
 		return ExitFailure
 	}
 }
@@ -107,6 +108,38 @@ func (c *Client) Put(ctx context.Context, path string, body, out any) error {
 // Delete performs a DELETE.
 func (c *Client) Delete(ctx context.Context, path string) error {
 	return c.do(ctx, http.MethodDelete, path, nil, nil, nil)
+}
+
+// GetRaw performs a GET and returns the body undecoded, for the endpoints that
+// answer with a file (an order's CSV export) rather than JSON.
+func (c *Client) GetRaw(ctx context.Context, path string, query url.Values) ([]byte, http.Header, error) {
+	endpoint := c.BaseURL + "/api/v1" + path
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, nil, exitErr(ExitUsage, err)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.Debug {
+		fmt.Fprintf(os.Stderr, "pt: GET %s\n", endpoint)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, nil, exitErrf(ExitNetwork, "GET %s: %v", redactURL(endpoint), err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode >= 400 {
+		return nil, nil, c.apiError(resp, http.MethodGet, path)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, exitErrf(ExitNetwork, "reading %s: %v", path, err)
+	}
+	return data, resp.Header, nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {

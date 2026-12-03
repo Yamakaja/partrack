@@ -216,8 +216,10 @@ func runBOMShow(ctx context.Context, ref string) error {
 		} else {
 			refs[i] = Ref{Kind: kindPart, Label: l.ReferenceDesignators}
 		}
+		refs[i].Row = l.ID // for `pt bom resolve @3` and the other per-line writes
 	}
-	ap.saveResults(teamID, kindPart, refs)
+	ap.saveRows(teamID, kindPart, rowBOMLine,
+		&bomContext{ProjectID: p.ID, ProjectName: p.Name, RevisionID: rev.ID, RevisionLabel: rev.Label}, refs)
 
 	if ap.format == FormatJSON {
 		rows := make([]map[string]any, len(items))
@@ -326,8 +328,10 @@ func runBOMStock(ctx context.Context, ref string) error {
 		} else {
 			refs[i] = Ref{Kind: kindPart, Label: it.ReferenceDesignators}
 		}
+		refs[i].Row = it.BomLineItemID
 	}
-	ap.saveResults(teamID, kindPart, refs)
+	ap.saveRows(teamID, kindPart, rowBOMLine,
+		&bomContext{ProjectID: p.ID, ProjectName: p.Name, RevisionID: revID, RevisionLabel: revLabel}, refs)
 
 	if ap.format == FormatJSON {
 		return writeJSON(ap.out, map[string]any{

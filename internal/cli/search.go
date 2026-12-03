@@ -12,7 +12,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var searchFlags struct {
+// searchOptions are the `pt parts` flags. Named so tests can reset them in one
+// assignment.
+type searchOptions struct {
 	mpn        string
 	category   string
 	pkg        string
@@ -30,7 +32,11 @@ var searchFlags struct {
 	all        bool
 	sortBy     string
 	wide       bool
+	inStock    bool
+	literal    bool
 }
+
+var searchFlags searchOptions
 
 // pageLimit is the server's maximum page size; --all walks in these steps.
 const pageLimit = 200
@@ -40,17 +46,32 @@ const pageLimit = 200
 const allCap = 2000
 
 var searchCmd = &cobra.Command{
-	Use:   "search [query]",
-	Short: "Search the parts catalog and your inventory",
-	Long: `Search parts by text, identity, category, package, stock state and parameters.
+	Use:     "parts [text…]",
+	Aliases: []string{"search"},
+	Short:   "Find parts in the catalog and your inventory",
+	Long: `Find parts by text, value, identity, category, package, stock state and
+parameters. The whole catalog is searched; --in-stock keeps what you hold.
 
-The free-text query matches MPN, description, manufacturer and aliases as a
-substring — it is not value-aware, so a parametric search belongs in --param:
+Free text is read for values before it is searched for. A word with a unit
+becomes a parameter filter, and the unit implies the category:
 
-  pt search --category Resistors --param resistance=10k --param tolerance=1%
-  pt search --category Capacitors --param capacitance=100n..1u --package 0603
-  pt search STM32 --stock in
-  pt search --stock low --fields mpn,stock,min,loc --sort stock
+  pt parts 10k 0402 1%          resistance=10k, tolerance=1%, package 0402, Resistors
+  pt parts 100n 50V X7R         capacitance, voltage, dielectric, Capacitors
+  pt parts 10uH 2A              inductance, current rating, Inductors
+  pt parts STM32 --in-stock     no value: matched as text
+
+4k7 / 0R22 / 100R / 47Ω read as resistance, 100n / 22p / 10uF as capacitance,
+nH/uH/mH as inductance; %, V, A, W (1/4W) and Hz as tolerance, voltage, current,
+power and frequency; 0402-style sizes and SOT-23/SOIC-8-style names as the
+package. With -c, a bare number reads as that category's own value. Every other
+word stays text, and each must appear in the MPN, description, manufacturer,
+package or an alias. How the query was read is printed on stderr; --literal
+turns the reading off.
+
+--param takes the full grammar when a word is not enough:
+
+  pt parts -c Capacitors --param capacitance=100n..1u --package 0603
+  pt parts --stock low --fields mpn,stock,min,loc --sort stock
 
 Rows are numbered so the next command can address them as @1, @2, ….`,
 	Args: usageArgs(cobra.ArbitraryArgs),
@@ -71,33 +92,36 @@ func runSearch(ctx context.Context, query string) error {
 
 	q := url.Values{}
 	q.Set("team_id", teamID)
-	if query != "" {
-		q.Set("q", query)
-	}
 	if searchFlags.mpn != "" {
 		q.Set("mpn", searchFlags.mpn)
 	}
-	if searchFlags.pkg != "" {
-		q.Set("package", searchFlags.pkg)
-	}
+	pkg := searchFlags.pkg
 	if searchFlags.scope != "" {
 		if searchFlags.scope != "global" && searchFlags.scope != "team" {
 			return exitErrf(ExitUsage, "--scope must be global or team")
 		}
 		q.Set("scope", searchFlags.scope)
 	}
-	if v := normalizeStockStatus(searchFlags.stock); v != "" {
+	stock := searchFlags.stock
+	if searchFlags.inStock {
+		stock = append(stock, "in")
+	}
+	if v := normalizeStockStatus(stock); v != "" {
 		q.Set("stock_status", v)
 	}
 	if v := normalizeLifecycle(searchFlags.lifecycle); v != "" {
 		q.Set("lifecycle_status", v)
 	}
 
+	words := strings.Fields(query)
+	interpret := !searchFlags.literal && len(words) > 0
+
 	// Category resolution also decides whether parameter columns are available:
 	// the server only attaches them when a category filter is present.
 	var category *Category
 	var filters []*paramFilter
-	if searchFlags.category != "" || len(searchFlags.params) > 0 {
+	var tq textQuery
+	if searchFlags.category != "" || len(searchFlags.params) > 0 || interpret {
 		rd, err := ap.loadRefData(ctx)
 		if err != nil {
 			return err
@@ -107,9 +131,49 @@ func runSearch(ctx context.Context, query string) error {
 			if err != nil {
 				return err
 			}
+		}
+		specs := splitParamSpecs(searchFlags.params)
+		if interpret {
+			valueParam := ""
+			if category != nil {
+				valueParam, _, _ = rd.effectiveProfile(category)
+			}
+			tq, err = interpretQuery(words, valueParam, pkg != "")
+			if err != nil {
+				return err
+			}
+			words = tq.Text
+			if tq.interpreted() {
+				fmt.Fprintf(os.Stderr, "pt: read %q as %s (--literal to search the words as text)\n",
+					query, tq.describe())
+			}
+			if tq.CategorySlug != "" && category == nil {
+				if c, err := rd.resolveCategory(tq.CategorySlug); err == nil {
+					category = c
+				} else {
+					fmt.Fprintf(os.Stderr, "pt: warning: no %s category on this server, so not filtering by one\n",
+						tq.CategorySlug)
+				}
+			}
+			if tq.Package != "" {
+				pkg = tq.Package
+			}
+			for _, p := range tq.Params {
+				if rd.paramBySlug(p.Slug) == nil {
+					// A registry without the parameter cannot filter by it; the
+					// word still narrows as text rather than vanishing.
+					fmt.Fprintf(os.Stderr, "pt: warning: no %s parameter on this server, searching %q as text\n",
+						p.Slug, p.Raw)
+					words = append(words, p.Raw)
+					continue
+				}
+				specs = append(specs, p.Slug+"="+p.Raw)
+			}
+		}
+		if category != nil {
 			q.Set("category_id", strconv.FormatInt(int64(category.ID), 10))
 		}
-		for _, spec := range splitParamSpecs(searchFlags.params) {
+		for _, spec := range specs {
 			f, err := parseParamSpec(spec, rd, searchFlags.tolerance)
 			if err != nil {
 				return err
@@ -120,6 +184,12 @@ func runSearch(ctx context.Context, query string) error {
 			}
 			filters = append(filters, f)
 		}
+	}
+	if len(words) > 0 {
+		q.Set("q", strings.Join(words, " "))
+	}
+	if pkg != "" {
+		q.Set("package", pkg)
 	}
 
 	if searchFlags.location != "" {
@@ -207,11 +277,15 @@ func runSearch(ctx context.Context, query string) error {
 			row["uuid"] = it.ID
 			rows[i] = row
 		}
-		return writeJSON(ap.out, map[string]any{
+		out := map[string]any{
 			"total":   resp.Total,
 			"fetched": len(items),
 			"items":   rows,
-		})
+		}
+		if tq.interpreted() {
+			out["read_as"] = tq
+		}
+		return writeJSON(ap.out, out)
 	}
 
 	if len(items) == 0 {
@@ -228,13 +302,13 @@ func runSearch(ctx context.Context, query string) error {
 		rows[i] = numberedRow(i+1, partRowFor(it, cols, paramCols, descWidth))
 	}
 	writeTable(ap.out, numberedHeader(cols, paramCols), rows)
-	fmt.Fprintln(ap.out, searchFooter(len(items), resp.Total, category, filters))
+	fmt.Fprintln(ap.out, searchFooter(len(items), resp.Total, category, filters, pkg))
 	return nil
 }
 
 // searchFooter summarises what was shown and, crucially, what a bare --param
 // value actually became — a band, not an exact match.
-func searchFooter(shown int, total int64, category *Category, filters []*paramFilter) string {
+func searchFooter(shown int, total int64, category *Category, filters []*paramFilter, pkg string) string {
 	var b strings.Builder
 	if int64(shown) < total {
 		fmt.Fprintf(&b, "%d of %d parts", shown, total)
@@ -246,6 +320,9 @@ func searchFooter(shown int, total int64, category *Category, filters []*paramFi
 	}
 	if category != nil {
 		fmt.Fprintf(&b, " · %s", category.DisplayName)
+	}
+	if pkg != "" {
+		fmt.Fprintf(&b, " · package %s", pkg)
 	}
 	for _, f := range filters {
 		fmt.Fprintf(&b, " · %s", f.describe())
@@ -375,6 +452,8 @@ func init() {
 	f.BoolVar(&searchFlags.all, "all", false, "fetch every matching page")
 	f.StringVar(&searchFlags.sortBy, "sort", "", "sort fetched rows by a field, e.g. stock:desc")
 	f.BoolVar(&searchFlags.wide, "wide", false, "do not truncate the description column")
+	f.BoolVar(&searchFlags.inStock, "in-stock", false, "only parts you hold (same as --stock in)")
+	f.BoolVar(&searchFlags.literal, "literal", false, "search the words as text; do not read values, units or packages")
 
 	// `--params` with no value means "every parameter in the result set".
 	f.Lookup("params").NoOptDefVal = " "

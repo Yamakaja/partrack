@@ -1,0 +1,4 @@
+Designator,Quantity,MPN,Value,Footprint
+U1,1,E2E-OPAMP,,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm
+"R1,R2",2,E2E-RES,10k,Resistor_SMD:R_0402_1005Metric
+C1,1,,100nF,Capacitor_SMD:C_0402_1005Metric

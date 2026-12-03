@@ -72,7 +72,12 @@ external reference, or by distributor name when that is unambiguous.
 // orderStatuses is the enum the server stores. Listed here so an unknown value
 // fails locally with the vocabulary rather than as a 400 from the server.
 var orderStatuses = []string{
-	"draft", "exported", "submitted", "confirmed", "shipped", "received", "cancelled",
+	"draft", "exported", "submitted", "placed", "partially_received", "received", "cancelled",
+}
+
+// openOrderStatuses is what `open` means: every status not yet terminal.
+var openOrderStatuses = []string{
+	"draft", "exported", "submitted", "placed", "partially_received",
 }
 
 // normalizeOrderStatus maps friendly spellings onto the enum. "open" is the
@@ -83,7 +88,7 @@ func normalizeOrderStatus(vals []string) ([]string, error) {
 		lower := strings.ToLower(strings.ReplaceAll(v, "-", "_"))
 		switch lower {
 		case "open", "outstanding":
-			out = append(out, "draft", "exported", "submitted", "confirmed", "shipped")
+			out = append(out, openOrderStatuses...)
 			continue
 		}
 		valid := false
@@ -329,7 +334,7 @@ func runOrdersShow(ctx context.Context, ref string) error {
 func init() {
 	lf := ordersListCmd.Flags()
 	lf.StringSliceVar(&orderListFlags.status, "status", nil,
-		"order status: draft, exported, submitted, confirmed, shipped, received, cancelled, or `open`")
+		"order status: draft, exported, submitted, placed, partially_received, received, cancelled, or `open`")
 	lf.StringVar(&orderListFlags.distributor, "distributor", "", "distributor by name or id")
 	lf.StringSliceVar(&orderListFlags.fields, "fields", nil,
 		"columns to show, in order (default "+strings.Join(defaultOrderFields, ",")+")")

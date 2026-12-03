@@ -185,6 +185,12 @@ func (a *app) storageLocations(ctx context.Context, teamID string) ([]StorageLoc
 // parents rather than guessing.
 func (a *app) resolveLocation(ctx context.Context, teamID, ref string) (id, label string, err error) {
 	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "@") {
+		// @N from `pt find`, the only listing whose rows are locations.
+		if ref, err = a.resolveResultRef(ref, kindLocation); err != nil {
+			return "", "", err
+		}
+	}
 	locs, err := a.storageLocations(ctx, teamID)
 	if err != nil {
 		return "", "", err

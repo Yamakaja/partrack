@@ -165,7 +165,7 @@ func TestEmptyResultSetIsDistinguishedFromNoSearch(t *testing.T) {
 	a := newTestApp(t)
 	if _, err := a.resolveResultRef("@1", kindPart); err == nil {
 		t.Fatal("expected an error")
-	} else if !strings.Contains(err.Error(), "run `pt search` first") {
+	} else if !strings.Contains(err.Error(), "run `pt parts` first") {
 		t.Errorf("before any search: %v", err)
 	}
 
@@ -190,7 +190,7 @@ func TestResultRefRejectsAWrongKind(t *testing.T) {
 		t.Fatal("@1 resolved a part against an order result set")
 	} else if ee, ok := err.(*ExitError); !ok || ee.Code != ExitUsage {
 		t.Errorf("kind mismatch should be a usage error, got %v", err)
-	} else if !strings.Contains(err.Error(), "pt search") {
+	} else if !strings.Contains(err.Error(), "pt parts") {
 		t.Errorf("the error must name the command that fixes it: %v", err)
 	}
 

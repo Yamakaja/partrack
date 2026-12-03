@@ -16,6 +16,9 @@ const (
 	ExitNotFound  = 4
 	ExitAmbiguous = 5
 	ExitNetwork   = 6
+	// ExitConfirm refuses a destructive or irreversible write that was not
+	// confirmed with --yes. Nothing was changed.
+	ExitConfirm = 7
 )
 
 // ExitError carries a process exit code alongside the underlying error.

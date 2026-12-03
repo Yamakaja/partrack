@@ -165,6 +165,9 @@ func init() {
 		buildsCmd,
 		cartCmd,
 		checkoutsCmd,
+		checkoutCmd,
+		locationsCmd,
+		findCmd,
 	)
 }
 
