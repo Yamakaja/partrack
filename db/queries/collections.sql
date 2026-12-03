@@ -6,8 +6,8 @@
 -- narrow that further to (owner OR shared-and-admin) in the same WHERE.
 
 -- name: CreatePartCollection :one
-INSERT INTO part_collections (user_id, team_id, name)
-VALUES ($1, $2, $3)
+INSERT INTO part_collections (user_id, team_id, name, shared)
+VALUES ($1, $2, $3, $4)
 RETURNING *;
 
 -- Every list the user can see in the team: their own (private or shared) plus
@@ -44,11 +44,14 @@ WHERE pc.id = sqlc.arg('id')
 -- The owner's verbs: rename, archive, share/unshare (and the capture toggle
 -- alongside them). A global admin may manage a *shared* list it does not own;
 -- nobody but the owner ever reaches a private one.
+-- An archived list is always private: archiving a shared list unshares it in the
+-- same write, and un-archiving leaves it private.
 -- name: UpdatePartCollection :one
 UPDATE part_collections
 SET name                = COALESCE(sqlc.narg('name'), name),
     archived            = COALESCE(sqlc.narg('archived'), archived),
-    shared              = COALESCE(sqlc.narg('shared'), shared),
+    shared              = CASE WHEN COALESCE(sqlc.narg('archived'), archived) THEN FALSE
+                               ELSE COALESCE(sqlc.narg('shared'), shared) END,
     collect_capture_qty = COALESCE(sqlc.narg('collect_capture_qty'), collect_capture_qty),
     updated_at          = now()
 WHERE id = sqlc.arg('id')

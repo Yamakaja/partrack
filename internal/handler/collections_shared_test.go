@@ -426,3 +426,89 @@ func TestSharedCollections_PickTickIsConditional(t *testing.T) {
 		t.Errorf("teammate pick on private list: want 404, got %d", status)
 	}
 }
+
+// Archiving a shared list unshares it in the same write; teammates hear it
+// (so their views drop it) and lose access; un-archiving leaves it private;
+// an archived list cannot be shared.
+func TestSharedCollections_ArchiveUnshares(t *testing.T) {
+	t.Cleanup(func() { testutil.Truncate(t, testDB) })
+	f := newSharedListFixture(t, "shr-arch")
+	f.share(t, true)
+
+	mateCh, cancel := testEnv.Queue.Subscribe(f.teamID, f.mateID)
+	t.Cleanup(cancel)
+
+	body, status := testutil.Do(t, testEnv.Server, http.MethodPatch, f.collPath,
+		map[string]any{"archived": true}, f.ownerTok)
+	if status != http.StatusOK || body["archived"] != true || body["shared"] != false {
+		t.Fatalf("archive: want archived+private, got %d %v", status, body)
+	}
+	if !expectCollectionEvent(mateCh, f.collID, 300*time.Millisecond) {
+		t.Error("archive: teammate did not receive collection_changed")
+	}
+	if _, status := testutil.Do(t, testEnv.Server, http.MethodGet, f.collPath, nil, f.mateTok); status != http.StatusNotFound {
+		t.Errorf("teammate GET archived list: want 404, got %d", status)
+	}
+
+	// Sharing while archived is refused, alone or alongside archived=true.
+	for _, req := range []map[string]any{{"shared": true}, {"shared": true, "archived": true}} {
+		body, status = testutil.Do(t, testEnv.Server, http.MethodPatch, f.collPath, req, f.ownerTok)
+		if status != http.StatusConflict || body["code"] != "COLLECTION_ARCHIVED" {
+			t.Errorf("share archived %v: want 409 COLLECTION_ARCHIVED, got %d %v", req, status, body)
+		}
+	}
+
+	body, status = testutil.Do(t, testEnv.Server, http.MethodPatch, f.collPath,
+		map[string]any{"archived": false}, f.ownerTok)
+	if status != http.StatusOK || body["archived"] != false || body["shared"] != false {
+		t.Fatalf("unarchive: want active+private, got %d %v", status, body)
+	}
+
+	// Restoring and sharing in one request is fine.
+	if _, status := testutil.Do(t, testEnv.Server, http.MethodPatch, f.collPath,
+		map[string]any{"archived": true}, f.ownerTok); status != http.StatusOK {
+		t.Fatalf("re-archive: %d", status)
+	}
+	body, status = testutil.Do(t, testEnv.Server, http.MethodPatch, f.collPath,
+		map[string]any{"archived": false, "shared": true}, f.ownerTok)
+	if status != http.StatusOK || body["archived"] != false || body["shared"] != true {
+		t.Errorf("restore+share: %d %v", status, body)
+	}
+}
+
+// POST /collections with shared=true creates the list already shared, and the
+// team hears about it.
+func TestSharedCollections_CreateShared(t *testing.T) {
+	t.Cleanup(func() { testutil.Truncate(t, testDB) })
+	f := newSharedListFixture(t, "shr-new")
+	mateCh, cancel := testEnv.Queue.Subscribe(f.teamID, f.mateID)
+	t.Cleanup(cancel)
+
+	body, status := testutil.Do(t, testEnv.Server, http.MethodPost,
+		fmt.Sprintf("/api/v1/teams/%s/collections", f.teamID),
+		map[string]any{"name": "Team pile", "shared": true}, f.ownerTok)
+	if status != http.StatusCreated || body["shared"] != true {
+		t.Fatalf("create shared: %d %v", status, body)
+	}
+	id := body["id"].(string)
+	if !expectCollectionEvent(mateCh, id, 300*time.Millisecond) {
+		t.Error("create shared: teammate did not receive collection_changed")
+	}
+	found := false
+	for _, c := range listCollectionsAs(t, f.teamID, f.mateTok) {
+		if c["id"] == id {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("teammate does not see the new shared list")
+	}
+
+	// The default stays private.
+	body, status = testutil.Do(t, testEnv.Server, http.MethodPost,
+		fmt.Sprintf("/api/v1/teams/%s/collections", f.teamID),
+		map[string]any{"name": "Mine"}, f.ownerTok)
+	if status != http.StatusCreated || body["shared"] != false {
+		t.Errorf("create default: %d %v", status, body)
+	}
+}

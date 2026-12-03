@@ -70,8 +70,9 @@ export function listCollections(teamId: string, includeArchived = false) {
   );
 }
 
-export function createCollection(teamId: string, name = '') {
-  return request<PartCollectionSummary>('POST', `/api/v1/teams/${teamId}/collections`, { name });
+/** Blank name gets a server auto-name; `shared` shares it with the team at once. */
+export function createCollection(teamId: string, name = '', shared = false) {
+  return request<PartCollectionSummary>('POST', `/api/v1/teams/${teamId}/collections`, { name, shared });
 }
 
 export function getCollection(teamId: string, collectionId: string) {

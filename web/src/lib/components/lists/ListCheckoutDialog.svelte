@@ -14,12 +14,15 @@
   let {
     teamId,
     listName,
+    shared = false,
     items,
     open = $bindable(false),
     oncomplete,
   }: {
     teamId: string;
     listName: string;
+    /** The list is shared with the team — archiving it stops sharing it. */
+    shared?: boolean;
     items: CollectionItem[];
     open?: boolean;
     oncomplete: (opts: { archive: boolean }) => void;
@@ -133,6 +136,7 @@
         </p>
         <p class="mt-1 text-sm text-muted-foreground">
           Archive this list? The pile is checked out — the list can sink.
+          {#if shared}Archiving also stops sharing it with the team.{/if}
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <Button variant="outline" onclick={() => finish(false)}>Keep list</Button>

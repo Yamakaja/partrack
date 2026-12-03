@@ -42,7 +42,7 @@ Open the panel's **⋯** menu and choose **Share with team** (or use the button 
 - can be **worked by anyone**: teammates can tick and untick rows and add, remove or edit items (quantities and notes);
 - stays **yours to manage**: only you can rename, archive, stop sharing or delete it. (A site admin can too.)
 
-**Stop sharing** makes it private again; it disappears from your teammates' screens straight away.
+**Stop sharing** makes it private again; it disappears from your teammates' screens straight away. **Archiving** a shared list also stops sharing it — an archived list is always private — and un-archiving it leaves it private, so share it again if the team still needs it.
 
 When several people work one list, each ticked row shows **who ticked it and when** (their initials, name and the time) — on the desktop and on the phone. Changes show up live everywhere the list is open, including teammates' phones mid-scan.
 

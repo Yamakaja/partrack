@@ -271,14 +271,16 @@ func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
 }
 
 // CreateCollection handles POST /api/v1/teams/{teamId}/collections
-// Body: {name?} — blank name gets an auto-name ("Untitled list — Jul 17").
+// Body: {name?, shared?} — blank name gets an auto-name ("Untitled list — Jul 17");
+// shared (default false) shares the new list with the team at once.
 func (h *Handler) CreateCollection(w http.ResponseWriter, r *http.Request) {
 	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Shared bool   `json:"shared"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body", "BAD_REQUEST")
@@ -288,14 +290,13 @@ func (h *Handler) CreateCollection(w http.ResponseWriter, r *http.Request) {
 		body.Name = "Untitled list — " + time.Now().Format("Jan 2")
 	}
 	c, err := h.Queries.CreatePartCollection(r.Context(), dbgen.CreatePartCollectionParams{
-		UserID: actor.ID, TeamID: teamID, Name: body.Name,
+		UserID: actor.ID, TeamID: teamID, Name: body.Name, Shared: body.Shared,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
 		return
 	}
-	// A new list is always private; sharing is a deliberate second step.
-	h.publishCollectionChanged(r, teamID, c.ID, false)
+	h.publishCollectionChanged(r, teamID, c.ID, c.Shared)
 	u := middleware.UserFromContext(r.Context())
 	writeJSON(w, http.StatusCreated, collectionRowToResponse(withCollectionUpdate(dbgen.GetPartCollectionRow{
 		ID: c.ID, UserID: c.UserID, TeamID: c.TeamID, CreatedAt: c.CreatedAt, OwnerName: u.DisplayName,
@@ -365,6 +366,8 @@ func (h *Handler) GetCollection(w http.ResponseWriter, r *http.Request) {
 // Body: {name?, archived?, shared?, collect_capture_qty?} — all optional.
 // name/archived/shared are owner verbs (403 for anyone else who can see the
 // list); collect_capture_qty alone is open to anyone who may edit items.
+// Archiving unshares the list in the same write (the team-wide event below
+// makes teammates drop it); un-archiving leaves it private.
 func (h *Handler) UpdateCollection(w http.ResponseWriter, r *http.Request) {
 	actor, teamID, ok := collectionScope(w, r)
 	if !ok {
@@ -394,6 +397,12 @@ func (h *Handler) UpdateCollection(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case body.Name != nil || body.Archived != nil || body.Shared != nil:
 		if !requireCollectionManage(w, c, actor) {
+			return
+		}
+		// An archived list is private (archiving unshares it), so it cannot be
+		// shared while it stays archived.
+		if body.Shared != nil && *body.Shared && (c.Archived && body.Archived == nil || body.Archived != nil && *body.Archived) {
+			writeError(w, http.StatusConflict, "an archived list cannot be shared; restore it first", "COLLECTION_ARCHIVED")
 			return
 		}
 		updated, err = h.Queries.UpdatePartCollection(r.Context(), dbgen.UpdatePartCollectionParams{

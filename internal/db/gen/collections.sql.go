@@ -27,8 +27,8 @@ func (q *Queries) ClearPartCollectionItems(ctx context.Context, collectionID pgt
 
 const createPartCollection = `-- name: CreatePartCollection :one
 
-INSERT INTO part_collections (user_id, team_id, name)
-VALUES ($1, $2, $3)
+INSERT INTO part_collections (user_id, team_id, name, shared)
+VALUES ($1, $2, $3, $4)
 RETURNING id, user_id, team_id, name, archived, collect_capture_qty, created_at, updated_at, shared
 `
 
@@ -36,6 +36,7 @@ type CreatePartCollectionParams struct {
 	UserID pgtype.UUID `json:"user_id"`
 	TeamID pgtype.UUID `json:"team_id"`
 	Name   string      `json:"name"`
+	Shared bool        `json:"shared"`
 }
 
 // Part collections ("Lists"): bags of parts owned by one user within a team,
@@ -45,7 +46,12 @@ type CreatePartCollectionParams struct {
 // in handler logic. Owner-only verbs (rename / archive / share / delete)
 // narrow that further to (owner OR shared-and-admin) in the same WHERE.
 func (q *Queries) CreatePartCollection(ctx context.Context, arg CreatePartCollectionParams) (PartCollection, error) {
-	row := q.db.QueryRow(ctx, createPartCollection, arg.UserID, arg.TeamID, arg.Name)
+	row := q.db.QueryRow(ctx, createPartCollection,
+		arg.UserID,
+		arg.TeamID,
+		arg.Name,
+		arg.Shared,
+	)
 	var i PartCollection
 	err := row.Scan(
 		&i.ID,
@@ -602,7 +608,8 @@ const updatePartCollection = `-- name: UpdatePartCollection :one
 UPDATE part_collections
 SET name                = COALESCE($1, name),
     archived            = COALESCE($2, archived),
-    shared              = COALESCE($3, shared),
+    shared              = CASE WHEN COALESCE($2, archived) THEN FALSE
+                               ELSE COALESCE($3, shared) END,
     collect_capture_qty = COALESCE($4, collect_capture_qty),
     updated_at          = now()
 WHERE id = $5
@@ -625,6 +632,8 @@ type UpdatePartCollectionParams struct {
 // The owner's verbs: rename, archive, share/unshare (and the capture toggle
 // alongside them). A global admin may manage a *shared* list it does not own;
 // nobody but the owner ever reaches a private one.
+// An archived list is always private: archiving a shared list unshares it in the
+// same write, and un-archiving leaves it private.
 func (q *Queries) UpdatePartCollection(ctx context.Context, arg UpdatePartCollectionParams) (PartCollection, error) {
 	row := q.db.QueryRow(ctx, updatePartCollection,
 		arg.Name,

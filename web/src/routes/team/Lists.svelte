@@ -147,7 +147,11 @@
               {#if c.archived}
                 <Button variant="outline" size="sm" class="ml-1" onclick={() => setArchived(c, false)}>Unarchive</Button>
               {:else}
-                <Button variant="outline" size="sm" class="ml-1" onclick={() => setArchived(c, true)}>Archive</Button>
+                <Button
+                  variant="outline" size="sm" class="ml-1"
+                  title={c.shared ? 'Archiving also stops sharing this list with the team' : undefined}
+                  onclick={() => setArchived(c, true)}
+                >Archive</Button>
               {/if}
               <Button
                 variant="outline" size="sm" class="ml-1 text-destructive"

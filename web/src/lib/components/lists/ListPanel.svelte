@@ -266,6 +266,7 @@
     }
   }
 
+  // Archiving a shared list also unshares it (the server does both in one write).
   async function archiveActive() {
     if (!activeId) return;
     menuOpen = false;
@@ -1028,9 +1029,10 @@
                 <button
                   onclick={archiveActive}
                   disabled={!activeId}
+                  title={isShared ? 'Archiving also stops sharing this list with the team' : undefined}
                   class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent disabled:opacity-50"
                 >
-                  Archive list
+                  Archive list{#if isShared}<span class="ml-1 text-[11px] text-muted-foreground">(stops sharing)</span>{/if}
                 </button>
                 <button
                   onclick={() => { menuOpen = false; deleteConfirmOpen = true; }}
@@ -1224,6 +1226,7 @@
   <ListCheckoutDialog
     {teamId}
     listName={detail.name}
+    shared={detail.shared}
     items={scoped}
     bind:open={checkoutOpen}
     oncomplete={handleCheckoutComplete}
