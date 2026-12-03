@@ -114,7 +114,7 @@ configuration.
 |--------|------|-------------|
 | GET | `/teams` | Teams the user is member of (admins see all) |
 | POST | `/teams` | `{name, description?}` — admin only |
-| GET | `/users/search?q=` | Search active users (min 2 chars, max 10 results) |
+| GET | `/users/search?q=` | Search active users (min 2 chars, max 10 results) — the directory behind "Add member". Instance admins and admins of at least one team only; 403 `FORBIDDEN` otherwise. |
 | GET | `/distributors` | All distributors with `api_type` and `supports_oauth` flag |
 | GET | `/distributors/{distributorId}/credential-spec` | Required credential fields (`[{key, description, required, secret}]`; empty array if no API) |
 | GET | `/categories/{categoryId}/parameters` | Parameter definitions in category + descendants; query: `team_id?` |

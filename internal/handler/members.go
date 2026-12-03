@@ -7,6 +7,7 @@ import (
 	"time"
 
 	dbgen "github.com/Yamakaja/partrack/internal/db/gen"
+	"github.com/Yamakaja/partrack/internal/middleware"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -266,9 +267,13 @@ func (h *Handler) guardLastAdmin(w http.ResponseWriter, r *http.Request, qtx *db
 }
 
 // SearchUsers handles GET /api/v1/users/search?q=...
-// Requires authentication only; no team role needed.
+// The user directory exists to add members to a team, so only people who can
+// do that may search it: instance admins and admins of at least one team.
 // Returns up to 10 active users whose display_name or email matches q (min 2 chars).
 func (h *Handler) SearchUsers(w http.ResponseWriter, r *http.Request) {
+	if !h.requireAnyTeamAdmin(w, r) {
+		return
+	}
 	q := r.URL.Query().Get("q")
 	if len(q) < 2 {
 		writeJSON(w, http.StatusOK, map[string]any{"users": []any{}})
@@ -298,4 +303,34 @@ func isUniqueViolation(err error) bool {
 	type pgError interface{ SQLState() string }
 	var pg pgError
 	return errors.As(err, &pg) && pg.SQLState() == "23505"
+}
+
+// requireAnyTeamAdmin passes instance admins and users who are admin of at least
+// one team; anyone else gets 403. Writes 401/403/500 and returns false on failure.
+func (h *Handler) requireAnyTeamAdmin(w http.ResponseWriter, r *http.Request) bool {
+	user := middleware.UserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "not authenticated", "UNAUTHORIZED")
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	var userID pgtype.UUID
+	if err := userID.Scan(user.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	teams, err := h.Queries.ListUserTeams(r.Context(), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error", "INTERNAL_ERROR")
+		return false
+	}
+	for _, t := range teams {
+		if t.Role == dbgen.TeamRoleAdmin {
+			return true
+		}
+	}
+	writeError(w, http.StatusForbidden, "only team admins can search the user directory", "FORBIDDEN")
+	return false
 }
