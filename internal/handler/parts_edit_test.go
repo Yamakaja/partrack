@@ -308,6 +308,59 @@ func TestEnrichment_RespectsUserEdits(t *testing.T) {
 	}
 }
 
+// Lifecycle follows the distributor: a manual lifecycle edit is not pinned, and
+// enrichment overwrites it — even when a stale pin is still recorded on the part.
+func TestEnrichment_LifecycleFollowsDistributor(t *testing.T) {
+	t.Cleanup(func() { testutil.Truncate(t, testDB) })
+	admin := testutil.CreateAdminUser(t, testDB, "enr-lc-admin@example.com", "pw", "Admin")
+	adminToken := testutil.CreateSession(t, testDB, admin)
+	partID := testutil.CreatePart(t, testDB, "global", "ENR-LC-1", nil)
+	setPart(t, "UPDATE parts SET manufacturer = 'Acme' WHERE id = $1", partID)
+
+	body, status := patchPart(t, partID, "", adminToken, map[string]any{"lifecycle_status": "obsolete", "description": "Mine"})
+	if status != http.StatusOK || body["lifecycle_status"] != "obsolete" {
+		t.Fatalf("edit: expected 200 obsolete, got %d: %v", status, body)
+	}
+	if edited := strList(body["user_edited_fields"]); slices.Contains(edited, "lifecycle_status") {
+		t.Errorf("lifecycle must not be pinned: %v", edited)
+	}
+
+	// A pin recorded before lifecycle stopped being protectable is ignored.
+	setPart(t, "UPDATE parts SET user_edited_fields = array_append(user_edited_fields, 'lifecycle_status') WHERE id = $1", partID)
+
+	var teamID, distID pgtype.UUID
+	_ = distID.Scan(testutil.GetTestDistributorID(t, testDB))
+	q := dbgen.New(testDB)
+	pid, err := worker.ApplyEnrichmentResult(context.Background(), testDB, q, teamID, distID, &distributor.EnrichmentResult{
+		MPN:             "ENR-LC-1",
+		Manufacturer:    "Acme",
+		Description:     "Distributor text",
+		LifecycleStatus: distributor.LifecycleStatusNRND,
+	}, nil, nil, nil)
+	if err != nil || pid.String() != partID {
+		t.Fatalf("enrich: pid %v err %v", pid, err)
+	}
+	part, err := q.GetPart(context.Background(), pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.LifecycleStatus != dbgen.PartLifecycleStatusNrnd {
+		t.Errorf("lifecycle = %q, want nrnd from the distributor", part.LifecycleStatus)
+	}
+	if part.Description == nil || *part.Description != "Mine" {
+		t.Errorf("pinned description overwritten: %v", part.Description)
+	}
+
+	// The next edit drops the stale pin.
+	body, status = patchPart(t, partID, "", adminToken, map[string]any{"short_description": "x"})
+	if status != http.StatusOK {
+		t.Fatalf("second edit: %d %v", status, body)
+	}
+	if edited := strList(body["user_edited_fields"]); slices.Contains(edited, "lifecycle_status") {
+		t.Errorf("stale lifecycle pin survived an edit: %v", edited)
+	}
+}
+
 // A blank MPN from an order line is stored as NULL, not "" — "" used to make every
 // such part match every other.
 func TestEnrichment_BlankMPNIsNull(t *testing.T) {

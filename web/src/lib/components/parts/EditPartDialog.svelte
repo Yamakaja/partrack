@@ -250,6 +250,7 @@
               <option value="deprecated">Deprecated</option>
               <option value="no_longer_available">No Longer Available</option>
             </Select>
+            <p class="text-xs text-muted-foreground">May be updated by distributor data.</p>
           </div>
         </div>
 
@@ -287,7 +288,7 @@
 
         {#if (part.user_edited_fields ?? []).length > 0}
           <p class="text-xs text-muted-foreground">
-            Fields edited by hand are kept when distributor data is refreshed.
+            Fields edited by hand (except lifecycle status) are kept when distributor data is refreshed.
           </p>
         {/if}
 

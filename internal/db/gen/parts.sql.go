@@ -2255,8 +2255,7 @@ const setPartEnriched = `-- name: SetPartEnriched :exec
 UPDATE parts
 SET enrichment_source_id = $2,
     enriched_at          = NOW(),
-    lifecycle_status     = CASE WHEN 'lifecycle_status' = ANY(user_edited_fields) THEN lifecycle_status
-                                ELSE COALESCE($3::part_lifecycle_status, lifecycle_status) END,
+    lifecycle_status     = COALESCE($3::part_lifecycle_status, lifecycle_status),
     mpn                  = CASE WHEN 'mpn' = ANY(user_edited_fields) THEN mpn
                                 ELSE COALESCE($4, mpn) END,
     description          = CASE WHEN 'description' = ANY(user_edited_fields) THEN description
@@ -2301,7 +2300,8 @@ type SetPartEnrichedParams struct {
 // category_id is only updated when the part's category_source is 'auto' and a non-NULL
 // new_category_id is provided; user-assigned categories are never overwritten by enrichment.
 // Any field named in user_edited_fields was set by hand in the part editor and is
-// left exactly as the user wrote it (including a deliberate NULL).
+// left exactly as the user wrote it (including a deliberate NULL). lifecycle_status
+// is the exception: it always follows the distributor, pinned or not.
 func (q *Queries) SetPartEnriched(ctx context.Context, arg SetPartEnrichedParams) error {
 	_, err := q.db.Exec(ctx, setPartEnriched,
 		arg.ID,

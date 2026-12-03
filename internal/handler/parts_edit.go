@@ -45,9 +45,11 @@ var partEditActions = []string{actionPartUpdated, actionPartParameterSet, action
 
 // Field names used in diffs and in parts.user_edited_fields. The protectable set
 // is what SetPartEnriched consults; category has its own category_source.
+// lifecycle_status is deliberately absent: it follows the distributor, so a
+// manual lifecycle edit stands only until the next enrichment reports one.
 var protectableFields = map[string]bool{
 	"mpn": true, "manufacturer": true, "short_description": true, "description": true,
-	"package": true, "datasheet_url": true, "lifecycle_status": true,
+	"package": true, "datasheet_url": true,
 }
 
 // fieldLabels gives the human wording for the "fields" summary of an edit.
@@ -425,7 +427,7 @@ func (h *Handler) UpdatePart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pin every protectable field this edit changed.
-	edited := slices.Clone(cur.UserEditedFields)
+	edited := slices.DeleteFunc(slices.Clone(cur.UserEditedFields), func(f string) bool { return !protectableFields[f] })
 	for f := range diff {
 		if protectableFields[f] && !slices.Contains(edited, f) {
 			edited = append(edited, f)
