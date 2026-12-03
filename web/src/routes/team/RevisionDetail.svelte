@@ -6,6 +6,7 @@
   import { createGenericPart } from '$lib/api/parts.js';
   import { listCategories } from '$lib/api/categories.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import MetadataCard from '$lib/components/common/MetadataCard.svelte';
   import EmptyState from '$lib/components/common/EmptyState.svelte';
   import { onMount } from 'svelte';
@@ -337,6 +338,13 @@
         {#if isReady}<Badge variant="success">Ready</Badge>{:else}<Badge variant="warning">Unresolved Items</Badge>{/if}
       {/if}
     {/snippet}
+    {#snippet menuActions()}
+      {#if allItems.length > 0 && genericCandidates.length > 0}
+        <TopbarAction icon={Sparkles} onclick={createAllGenerics} disabled={creatingGeneric}>
+          {creatingGeneric ? 'Creating…' : `Create ${genericCandidates.length} generic part${genericCandidates.length === 1 ? '' : 's'}`}
+        </TopbarAction>
+      {/if}
+    {/snippet}
     {#snippet actions()}
       {#if allItems.length > 0}
         {#if needsAttentionCount > 0}
@@ -346,11 +354,6 @@
             class="bg-warning text-white hover:bg-warning"
           >
             {needsAttentionCount} {needsAttentionCount === 1 ? 'item' : 'items'} ready for review
-          </Button>
-        {/if}
-        {#if genericCandidates.length > 0}
-          <Button size="sm" variant="outline" onclick={createAllGenerics} disabled={creatingGeneric}>
-            {creatingGeneric ? 'Creating…' : `Create ${genericCandidates.length} generic part${genericCandidates.length === 1 ? '' : 's'}`}
           </Button>
         {/if}
       {/if}

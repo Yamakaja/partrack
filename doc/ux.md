@@ -30,37 +30,55 @@ Within the content area, group related content into named sections:
 
 ## Topbar & Actions
 
-The `Topbar` component (`web/src/lib/components/layout/Topbar.svelte`) renders breadcrumbs and page title on the left (inline, same size, breadcrumbs dimmed), optional status badges immediately after the title, and action buttons on the right.
+The `Topbar` component (`web/src/lib/components/layout/Topbar.svelte`) renders breadcrumbs and page title on the left (inline, same size, breadcrumbs dimmed), optional status badges immediately after the title, the search trigger in the middle, and action buttons on the right.
+
+Actions come in two snippets:
+
+- **`actions`** — primary actions. Always rendered inline, as written. Use plain `Button`s (or a dialog component's trigger snippet).
+- **`menuActions`** — secondary actions, written as `<TopbarAction>` elements. They render inline as outline buttons when the topbar has room, and fold into a "…" overflow menu when it doesn't. Write each action once; `TopbarAction` renders itself as a button or a menu item depending on where the Topbar puts it.
 
 ```svelte
-{#snippet badges()}
-  <LifecycleBadge status={partQuery.data?.lifecycle_status} />
-  <Badge variant="outline" class="capitalize">{partQuery.data?.scope}</Badge>
-{/snippet}
-
-{#snippet actions()}
-  <Button variant="outline" size="sm" onclick={openEdit}>
-    <Pencil class="h-4 w-4 mr-1" /> Edit
-  </Button>
-  <Button size="sm" onclick={doImport}>
-    <Upload class="h-4 w-4 mr-1" /> Import BOM
-  </Button>
-{/snippet}
-
-<Topbar title="Part Detail" breadcrumbs={[{ label: 'Parts', href: '/parts' }]} {badges} {actions} />
+<Topbar title={part.mpn} breadcrumbs={[{ label: 'Parts', href: `/teams/${teamId}/parts` }]}>
+  {#snippet badges()}
+    {#if partQuery.data}
+      <LifecycleBadge status={partQuery.data.lifecycle_status} />
+      <Badge variant="outline" class="capitalize">{partQuery.data.scope}</Badge>
+    {/if}
+  {/snippet}
+  {#snippet menuActions()}
+    <TopbarAction icon={QrCode} onclick={() => (qrOpen = true)}>QR Code</TopbarAction>
+    <TopbarAction icon={Pencil} onclick={openEdit}>Edit Part</TopbarAction>
+    {#if isAdmin}
+      <TopbarAction icon={Trash2} destructive separated onclick={() => (deleteOpen = true)}>Delete Part</TopbarAction>
+    {/if}
+  {/snippet}
+  {#snippet actions()}
+    <Button size="sm" onclick={openAdjust}>Adjust Stock</Button>
+  {/snippet}
+</Topbar>
 ```
+
+`TopbarAction` props: `onclick` (required), `icon` (a lucide component), `disabled`, `title` (tooltip, e.g. why it's disabled), `destructive` (red text; red border inline), `separated` (a separator above it in the menu). The label is the children. Inline, the secondary actions sit to the left of the primary ones; folded, the "…" trigger sits after them.
+
+**Choosing primary vs. secondary.** Keep in `actions` the one or two things the page is *for* (Adjust Stock, Check Stock, Receive Items, Convert to Orders, Submit/Checkout) plus anything that can't live in a menu. Everything else goes in `menuActions`: navigation (Back, Interpretations), settings and edit dialogs, exports, QR codes, and destructive actions (Delete, Cancel Order/Build — always `destructive separated`, and last).
+
+Things that can't go in `menuActions` — keep them in `actions`:
+- A component that owns its own trigger and must stay mounted while its dialog is open (`BOMImportDialog`, `StockCheckDialog`, `PartFlagControl`) — the menu unmounts its items when it closes.
+- Inline form fields. A topbar action that needs input opens a small dialog (`max-w-sm`) instead — see "Mark as Placed" in OrderDetail.
+
+**How it fits.** The Topbar is a CSS container (`@container`), so it responds to the width the activity panel leaves, not the viewport. Below `@2xl` (42rem) the breadcrumbs hide and the search shrinks to an icon (tooltip shows ⌘K). Beyond that, the Topbar measures what the page gave it and, when crowded, gives space up in this order: the search box shrinks (32rem → 14rem; it is centred only when both sides fit beside it) → breadcrumbs (root first), then badges (last first) drop → `menuActions` fold into "…" → the search collapses to its icon → the actions move to a second row. The title truncates (full text on hover) only after that.
 
 Rules:
 - Breadcrumbs list **ancestor pages only** — the current page is shown as `title`, not as a breadcrumb entry.
-- Primary entity status badges (lifecycle, stock level, project/revision status) go in the `badges` snippet so they appear at eye level next to the page name.
-- The `badges` snippet renders inside the same flex row as the title; the `Badge` component's own `text-xs` overrides the parent `text-lg`, so no size reset is needed.
+- Primary entity status badges (lifecycle, stock level, project/revision status) go in the `badges` snippet so they appear at eye level next to the page name. Put the most important badge first — badges drop from the end when space is short.
+- The `badges` snippet renders inside the same flex row as the title; the `Badge` component's own `text-xs` overrides the parent `text-lg`, so no size reset is needed. Keep badges to a single `Badge` element each (they are measured and dropped as whole elements).
 - Guard badge content with `{#if query.data}` — the Topbar renders before the query resolves.
 - All action buttons use `size="sm"`.
-- The primary action (one per page, if any) uses a solid button; secondary actions use `variant="outline"`.
-- Icons are 16 px (`h-4 w-4`) with `mr-1` before the label.
-- Actions are conditionally rendered based on entity state or user role.
+- The primary action (one per page, if any) uses a solid button; other `actions` use `variant="outline"`.
+- Icons are 16 px (`h-4 w-4`) with `mr-1` before the label (`TopbarAction` does this for you).
+- Actions are conditionally rendered based on entity state or user role — wrap `TopbarAction`s in `{#if}` the same way; an empty `menuActions` shows no "…".
 
-Reference: [PartDetail.svelte](web/src/routes/team/PartDetail.svelte), [ProjectDetail.svelte](web/src/routes/team/ProjectDetail.svelte), [OrderDetail.svelte](web/src/routes/team/OrderDetail.svelte)
+Reference: [Topbar.svelte](web/src/lib/components/layout/Topbar.svelte), [TopbarAction.svelte](web/src/lib/components/layout/TopbarAction.svelte), [PartDetail.svelte](web/src/routes/team/PartDetail.svelte), [OrderDetail.svelte](web/src/routes/team/OrderDetail.svelte), [BuildDetail.svelte](web/src/routes/team/BuildDetail.svelte)
 
 ---
 

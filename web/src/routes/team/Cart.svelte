@@ -6,6 +6,7 @@
   import { trackListingRefresh } from '$lib/api/batchJob.js';
   import { listBuilds } from '$lib/api/builds.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import EmptyState from '$lib/components/common/EmptyState.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { navigate } from '$lib/router/index.svelte.js';
@@ -213,51 +214,39 @@
 
 <div class="flex flex-col h-full">
   <Topbar title="Shopping Cart">
+    {#snippet menuActions()}
+      {#if canEdit}
+        <TopbarAction
+          icon={SlidersHorizontal}
+          onclick={() => (sourcingPolicyOpen = true)}
+          title="Configure how cart items are matched to a distributor"
+        >
+          Sourcing Policy
+        </TopbarAction>
+        <TopbarAction icon={RefreshCw} onclick={handleAddLowStock} disabled={addingLowStock}>
+          {addingLowStock ? 'Adding…' : 'Add Low Stock'}
+        </TopbarAction>
+        {#if items.some(i => i.listing !== null)}
+          <TopbarAction icon={RefreshCw} onclick={handleRefreshListings} disabled={refreshingListings}>
+            {refreshingListings ? 'Queuing…' : 'Refresh Stock & Prices'}
+          </TopbarAction>
+        {/if}
+      {/if}
+    {/snippet}
     {#snippet actions()}
       {#if !canEdit}
         <span class="text-xs text-muted-foreground" title="Changing the cart requires the purchaser role">
           Read-only
         </span>
-      {:else}
+      {:else if (cartQuery.data?.items?.length ?? 0) > 0}
         <Button
-          variant="outline"
           size="sm"
-          onclick={() => (sourcingPolicyOpen = true)}
-          title="Configure how cart items are matched to a distributor"
+          onclick={handleConvert}
+          disabled={converting}
         >
-          <SlidersHorizontal class="h-4 w-4 mr-1" />
-          Sourcing Policy
+          <ArrowRight class="h-4 w-4 mr-1" />
+          {converting ? 'Converting…' : 'Convert to Orders'}
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onclick={handleAddLowStock}
-          disabled={addingLowStock}
-        >
-          <RefreshCw class="h-4 w-4 mr-1" />
-          {addingLowStock ? 'Adding…' : 'Add Low Stock'}
-        </Button>
-        {#if items.some(i => i.listing !== null)}
-          <Button
-            variant="outline"
-            size="sm"
-            onclick={handleRefreshListings}
-            disabled={refreshingListings}
-          >
-            <RefreshCw class="h-4 w-4 mr-1" />
-            {refreshingListings ? 'Queuing…' : 'Refresh Stock & Prices'}
-          </Button>
-        {/if}
-        {#if (cartQuery.data?.items?.length ?? 0) > 0}
-          <Button
-            size="sm"
-            onclick={handleConvert}
-            disabled={converting}
-          >
-            <ArrowRight class="h-4 w-4 mr-1" />
-            {converting ? 'Converting…' : 'Convert to Orders'}
-          </Button>
-        {/if}
       {/if}
     {/snippet}
   </Topbar>

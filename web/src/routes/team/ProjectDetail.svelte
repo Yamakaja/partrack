@@ -5,6 +5,7 @@
   import { listMembers } from '$lib/api/teams.js';
   import { listDistributorConfigs } from '$lib/api/distributors.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import NotePanel from '$lib/components/notes/NotePanel.svelte';
   import DocumentsPanel from '$lib/components/documents/DocumentsPanel.svelte';
   import { getProjectNote, putProjectNote } from '$lib/api/notes.js';
@@ -148,15 +149,16 @@
         <Badge variant={projectStatusVariant(projectQuery.data.status)} class="capitalize">{projectQuery.data.status}</Badge>
       {/if}
     {/snippet}
-    {#snippet actions()}
-      <Button
-        variant="outline"
-        size="sm"
+    {#snippet menuActions()}
+      <TopbarAction
+        icon={Brain}
         onclick={() => navigate(`/teams/${teamId}/projects/${projectId}/interpretation-memory`)}
         title="Inspect and manage remembered BOM-line interpretations for this project"
       >
-        <Brain class="h-4 w-4 mr-1" /> Interpretations
-      </Button>
+        Interpretations
+      </TopbarAction>
+    {/snippet}
+    {#snippet actions()}
       <BOMImportDialog
         {teamId}
         {projectId}

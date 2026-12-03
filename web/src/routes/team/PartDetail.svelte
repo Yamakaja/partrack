@@ -15,6 +15,8 @@
   import StorageLocationChip from '$lib/components/storage/StorageLocationChip.svelte';
   import CategoryPicker from '$lib/components/CategoryPicker.svelte';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
+  import { Settings2 } from 'lucide-svelte';
   import MetadataCard from '$lib/components/common/MetadataCard.svelte';
   import LifecycleBadge from '$lib/components/parts/LifecycleBadge.svelte';
   import StockBadge from '$lib/components/inventory/StockBadge.svelte';
@@ -365,17 +367,21 @@
         {/if}
       {/if}
     {/snippet}
-    {#snippet actions()}
-      <Button variant="outline" size="sm" onclick={() => navigate(`/teams/${teamId}/parts`)}>
-        <ArrowLeft class="h-4 w-4 mr-1" /> Back
-      </Button>
+    {#snippet menuActions()}
+      <TopbarAction icon={ArrowLeft} onclick={() => navigate(`/teams/${teamId}/parts`)}>Back</TopbarAction>
       {#if partQuery.data}
-        <Button variant="outline" size="sm" onclick={() => (partQrOpen = true)}>
-          <QrCode class="h-4 w-4 mr-1" /> QR Code
-        </Button>
-        <Button variant="outline" size="sm" onclick={openEditPart}>
-          <Pencil class="h-4 w-4 mr-1" /> Edit Part
-        </Button>
+        <TopbarAction icon={QrCode} onclick={() => (partQrOpen = true)}>QR Code</TopbarAction>
+        <TopbarAction icon={Pencil} onclick={openEditPart}>Edit Part</TopbarAction>
+      {/if}
+      {#if tracked}
+        <TopbarAction icon={Settings2} onclick={openEdit}>Edit Settings</TopbarAction>
+      {/if}
+      {#if authStore.user?.is_admin && partQuery.data}
+        <TopbarAction icon={Trash2} destructive separated disabled={deletingPart} onclick={() => (deletePartOpen = true)}>Delete Part</TopbarAction>
+      {/if}
+    {/snippet}
+    {#snippet actions()}
+      {#if partQuery.data}
         <PartFlagControl {teamId} {partId} canEdit={canEditNotes} />
         {#if isPurchaser}
           <Button variant="outline" size="sm" onclick={() => openAddToCartDialog()}>
@@ -384,13 +390,7 @@
         {/if}
       {/if}
       {#if tracked}
-        <Button variant="outline" size="sm" onclick={openEdit}>Edit Settings</Button>
         <Button variant="outline" size="sm" onclick={openAdjust}>Adjust Stock</Button>
-      {/if}
-      {#if authStore.user?.is_admin && partQuery.data}
-        <Button variant="outline" size="sm" disabled={deletingPart} onclick={() => (deletePartOpen = true)}>
-          <Trash2 class="h-4 w-4 text-destructive" />
-        </Button>
       {/if}
     {/snippet}
   </Topbar>

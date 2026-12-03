@@ -44,11 +44,14 @@
 
   // ── Collapsed state (localStorage) ───────────────────────────────────────
 
+  // Collapsed unless the user has opened it before: the panel takes 380px the
+  // page content usually needs more. An explicit stored choice always wins.
   function readCollapsed(): boolean {
     try {
-      return localStorage.getItem('partrack:activity-feed:collapsed') === 'true';
+      const stored = localStorage.getItem('partrack:activity-feed:collapsed');
+      return stored === null ? true : stored === 'true';
     } catch {
-      return false;
+      return true;
     }
   }
 

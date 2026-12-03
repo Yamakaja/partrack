@@ -77,7 +77,8 @@ web/
         layout/             ← App chrome
           AppShell.svelte       ← Root layout: sidebar + main area
           Sidebar.svelte        ← Navigation tree + team switcher + admin section
-          Topbar.svelte         ← Page title, breadcrumbs, slot for page-level actions
+          Topbar.svelte         ← Page title, breadcrumbs, badges, search, primary + overflow actions (see doc/ux.md)
+          TopbarAction.svelte   ← Secondary topbar action: inline button or "…" menu item
           TeamSwitcher.svelte   ← Dropdown listing user's teams; navigates on select
         common/             ← Reusable domain-agnostic components
           Pagination.svelte     ← Offset-based pagination control
@@ -302,7 +303,7 @@ TanStack Query surfaces errors from mutations/queries automatically. Page compon
 |---|---|
 | `AppShell` | Outer wrapper: fixed sidebar on the left, scrollable main content on the right |
 | `Sidebar` | Navigation links (grouped: Parts, Inventory, Projects, Orders, Builds, Settings); team switcher at the top; "Administration → Users" section visible only to `is_admin` users |
-| `Topbar` | Sticky page header: page title, right-aligned action slot (e.g. "New Project" button) |
+| `Topbar` | Sticky page header: breadcrumbs, title, status badges, search trigger, primary `actions` and secondary `menuActions` (fold into a "…" menu when narrow) — see [ux.md](ux.md#topbar--actions) |
 | `TeamSwitcher` | Dropdown listing the user's teams by name; clicking navigates to the team's dashboard |
 
 ### UI Primitives (shadcn-svelte)

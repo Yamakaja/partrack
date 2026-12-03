@@ -11,6 +11,7 @@
   import { ApiError } from '$lib/api/client.js';
   import { expandDesignators } from '$lib/utils/designators.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import MetadataCard from '$lib/components/common/MetadataCard.svelte';
   import DateDisplay from '$lib/components/common/DateDisplay.svelte';
   import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -28,7 +29,7 @@
   import { pushToast } from '$lib/stores/toasts.svelte.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
-  import { AlertTriangle, CheckCircle, Loader2, RefreshCw, Send, XCircle } from 'lucide-svelte';
+  import { AlertTriangle, CheckCircle, Loader2, RefreshCw, ScanLine, Send, XCircle } from 'lucide-svelte';
   import type { BuildConsumedItem, BuildPartAllocation } from '$lib/types/orders.js';
 
   let { teamId, buildId }: { teamId: string; buildId: string } = $props();
@@ -584,17 +585,19 @@
         {@const sb = statusBadge('build', build.status)}
         <Badge variant={sb?.variant as never}>{sb?.label}</Badge>
       {/snippet}
-      {#snippet actions()}
+      {#snippet menuActions()}
         {#if canSendToScanner && kittingStatus !== 'in_progress'}
-          <Button
-            size="sm"
-            variant="outline"
-            onclick={handleSendToScanner}
-            disabled={kittingLoading}
-          >
+          <TopbarAction icon={ScanLine} onclick={handleSendToScanner} disabled={kittingLoading}>
             {kittingLoading ? 'Starting…' : 'Send to Scanner'}
-          </Button>
+          </TopbarAction>
         {/if}
+        {#if build.status === 'draft' || build.status === 'pending' || build.status === 'ordered' || build.status === 'ready'}
+          <TopbarAction icon={XCircle} destructive separated onclick={() => { cancelOpen = true; }}>
+            Cancel Build
+          </TopbarAction>
+        {/if}
+      {/snippet}
+      {#snippet actions()}
         {#if build.status === 'draft'}
           {#if previewQuery.data && allReadyForCheckout}
             <Button size="sm" onclick={openCheckout}>
@@ -611,43 +614,9 @@
             <Send class="h-4 w-4 mr-1" />
             {submitting ? 'Submitting…' : 'Submit for Fulfilment'}
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            class="text-destructive border-destructive hover:bg-destructive/10"
-            onclick={() => { cancelOpen = true; }}
-          >
-            <XCircle class="h-4 w-4 mr-1" /> Cancel Build
-          </Button>
-        {:else if build.status === 'pending'}
-          <Button
-            variant="outline"
-            size="sm"
-            class="text-destructive border-destructive hover:bg-destructive/10"
-            onclick={() => { cancelOpen = true; }}
-          >
-            <XCircle class="h-4 w-4 mr-1" /> Cancel Build
-          </Button>
-        {:else if build.status === 'ordered'}
-          <Button
-            variant="outline"
-            size="sm"
-            class="text-destructive border-destructive hover:bg-destructive/10"
-            onclick={() => { cancelOpen = true; }}
-          >
-            <XCircle class="h-4 w-4 mr-1" /> Cancel Build
-          </Button>
         {:else if build.status === 'ready'}
           <Button size="sm" onclick={openCheckout}>
             <CheckCircle class="h-4 w-4 mr-1" /> Checkout
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            class="text-destructive border-destructive hover:bg-destructive/10"
-            onclick={() => { cancelOpen = true; }}
-          >
-            <XCircle class="h-4 w-4 mr-1" /> Cancel Build
           </Button>
         {/if}
       {/snippet}

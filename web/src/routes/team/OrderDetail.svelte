@@ -3,6 +3,7 @@
   import { getOrder, markOrderPlaced, receiveLineItem, cancelOrder, updateOrderPurchaseOrderNumber, updateOrderNotes, getOrderLinkedBuilds } from '$lib/api/orders.js';
   import { navigate } from '$lib/router/index.svelte.js';
   import Topbar from '$lib/components/layout/Topbar.svelte';
+  import TopbarAction from '$lib/components/layout/TopbarAction.svelte';
   import MetadataCard from '$lib/components/common/MetadataCard.svelte';
   import DateDisplay from '$lib/components/common/DateDisplay.svelte';
   import PriceDisplay from '$lib/components/common/PriceDisplay.svelte';
@@ -13,10 +14,11 @@
   import { Dialog } from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
+  import { Label } from '$lib/components/ui/label/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { statusBadge } from '$lib/objectref/registry.js';
   import { pushToast } from '$lib/stores/toasts.svelte.js';
-  import { Pencil, Copy, Package, ScanLine } from 'lucide-svelte';
+  import { Pencil, Copy, Package, ScanLine, Download, XCircle, CheckCircle } from 'lucide-svelte';
   import ScanModal from '$lib/components/scanner/ScanModal.svelte';
   import { getTrackingUrl } from '$lib/utils/tracking.js';
   import type { OrderLineItem, DigiKeyStatusLineItem } from '$lib/types/orders.js';
@@ -56,7 +58,7 @@
   let overReceiveConfirm = $state<{ item: OrderLineItem; qty: number } | null>(null);
   let markingPlaced = $state(false);
   let placedRef = $state('');
-  let showPlacedInput = $state(false);
+  let showPlacedDialog = $state(false);
   let showCancelConfirm = $state(false);
   let cancelling = $state(false);
   let editingPoNumber = $state(false);
@@ -145,7 +147,7 @@
       await markOrderPlaced(teamId, orderId, placedRef.trim());
       qc.invalidateQueries({ queryKey: ['order', orderId] });
       qc.invalidateQueries({ queryKey: ['orders', teamId] });
-      showPlacedInput = false;
+      showPlacedDialog = false;
       placedRef = '';
       pushToast('success', 'Order marked as placed');
     } catch (err: any) {
@@ -302,36 +304,23 @@
         { label: 'Orders', href: `/teams/${teamId}/orders` },
       ]}
     >
-      {#snippet actions()}
-        {#if order.status !== 'received' && order.status !== 'cancelled'}
-          <Button variant="outline" class="text-destructive border-destructive hover:bg-destructive/10" size="sm" onclick={() => { showCancelConfirm = true; }}>
-            Cancel Order
-          </Button>
-        {/if}
+      {#snippet menuActions()}
         {#if order.status !== 'received'}
-          <Button variant="outline" size="sm" onclick={handleExportCSV}>
+          <TopbarAction icon={Download} onclick={handleExportCSV}>
             {order.status === 'exported' ? 'Re-export CSV' : 'Export CSV'}
-          </Button>
+          </TopbarAction>
         {/if}
+        {#if order.status !== 'received' && order.status !== 'cancelled'}
+          <TopbarAction icon={XCircle} destructive separated onclick={() => { showCancelConfirm = true; }}>
+            Cancel Order
+          </TopbarAction>
+        {/if}
+      {/snippet}
+      {#snippet actions()}
         {#if order.status === 'draft' || order.status === 'exported' || order.status === 'submitted'}
-          {#if showPlacedInput}
-            <Input
-              value={placedRef}
-              oninput={(e: Event) => { placedRef = (e.target as HTMLInputElement).value; }}
-              placeholder="Order reference (optional)"
-              class="w-56"
-            />
-            <Button size="sm" onclick={handleMarkPlaced} disabled={markingPlaced}>
-              {markingPlaced ? 'Saving…' : 'Confirm Placed'}
-            </Button>
-            <Button variant="outline" size="sm" onclick={() => { showPlacedInput = false; placedRef = ''; }}>
-              Cancel
-            </Button>
-          {:else}
-            <Button size="sm" onclick={() => { showPlacedInput = true; }}>
-              Mark as Placed
-            </Button>
-          {/if}
+          <Button size="sm" onclick={() => { showPlacedDialog = true; }}>
+            <CheckCircle class="h-4 w-4 mr-1" /> Mark as Placed
+          </Button>
         {/if}
         {#if canReceive}
           <Button variant="outline" size="sm" onclick={() => { scanOpen = true; }}>
@@ -690,6 +679,32 @@
       />
 
     </div>
+
+    <Dialog
+      bind:open={showPlacedDialog}
+      title="Mark order as placed"
+      description="Record that this order has been placed with the distributor."
+      class="max-w-sm"
+      onCancel={() => { placedRef = ''; }}
+    >
+      {#snippet children()}
+        <form
+          class="space-y-3"
+          onsubmit={(e) => { e.preventDefault(); handleMarkPlaced(); }}
+        >
+          <div class="space-y-1">
+            <Label for="placed-ref">Order reference (optional)</Label>
+            <Input id="placed-ref" bind:value={placedRef} placeholder="e.g. distributor order number" />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onclick={() => { showPlacedDialog = false; placedRef = ''; }}>Cancel</Button>
+            <Button type="submit" disabled={markingPlaced}>
+              {markingPlaced ? 'Saving…' : 'Confirm Placed'}
+            </Button>
+          </div>
+        </form>
+      {/snippet}
+    </Dialog>
 
     <Dialog
       open={showCancelConfirm}
