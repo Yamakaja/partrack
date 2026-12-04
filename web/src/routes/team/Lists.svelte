@@ -261,32 +261,34 @@
             {/if}
           </td>
           <td class="px-3 py-2 text-muted-foreground">{fmtDate(c.updated_at)}</td>
-          <td class="px-3 py-2 text-right whitespace-nowrap">
-            <Button variant="outline" size="sm" title="Copy a link that opens this list" onclick={() => copyLink(c)}>
-              <LinkIcon class="h-3.5 w-3.5" /> Copy link
-            </Button>
-            <!-- Owner verbs only; a teammate's shared list is worked in the
-                 panel, not managed from here. -->
-            {#if c.can_manage}
-              <Button variant="outline" size="sm" class="ml-1" onclick={() => setShared(c, !c.shared)}>
-                {c.shared ? 'Stop sharing' : 'Share with team'}
+          <td class="px-3 py-2 whitespace-nowrap">
+            <div class="flex items-center justify-end gap-1">
+              <Button variant="outline" size="sm" title="Copy a link that opens this list" onclick={() => copyLink(c)}>
+                <LinkIcon class="h-3.5 w-3.5" /> Copy link
               </Button>
-              {#if c.archived}
-                <Button variant="outline" size="sm" class="ml-1" onclick={() => setArchived(c, false)}>Unarchive</Button>
-              {:else}
+              <!-- Owner verbs only; a teammate's shared list is worked in the
+                   panel, not managed from here. -->
+              {#if c.can_manage}
+                <Button variant="outline" size="sm" onclick={() => setShared(c, !c.shared)}>
+                  {c.shared ? 'Stop sharing' : 'Share with team'}
+                </Button>
+                {#if c.archived}
+                  <Button variant="outline" size="sm" onclick={() => setArchived(c, false)}>Unarchive</Button>
+                {:else}
+                  <Button
+                    variant="outline" size="sm"
+                    title={c.shared ? 'Archiving also stops sharing this list with the team' : undefined}
+                    onclick={() => setArchived(c, true)}
+                  >Archive</Button>
+                {/if}
                 <Button
-                  variant="outline" size="sm" class="ml-1"
-                  title={c.shared ? 'Archiving also stops sharing this list with the team' : undefined}
-                  onclick={() => setArchived(c, true)}
-                >Archive</Button>
+                  variant="outline" size="sm" class="text-destructive"
+                  onclick={() => { deleteTarget = c; deleteConfirmOpen = true; }}
+                >
+                  Delete
+                </Button>
               {/if}
-              <Button
-                variant="outline" size="sm" class="ml-1 text-destructive"
-                onclick={() => { deleteTarget = c; deleteConfirmOpen = true; }}
-              >
-                Delete
-              </Button>
-            {/if}
+            </div>
           </td>
         </tr>
       {/each}
